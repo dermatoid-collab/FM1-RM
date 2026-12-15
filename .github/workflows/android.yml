@@ -36,15 +36,20 @@ jobs:
           git clone --depth 1 --branch v0.6.0 https://github.com/joakimeriksson/fm1-emu.git "$RUNNER_TEMP/fm1-emu"
           bash "$RUNNER_TEMP/fm1-emu/web/build.sh" "$GITHUB_WORKSPACE/app/src/main/assets/fm1"
           cp "$RUNNER_TEMP/fm1-emu/LICENSE" app/src/main/assets/fm1/LICENSE.txt
+          git clone --no-checkout --filter=blob:none https://github.com/m-vave/fm1_open.git "$RUNNER_TEMP/fm1-open"
+          git -C "$RUNNER_TEMP/fm1-open" checkout 4c7496daac04a95ff10d1afdcc8f9ead2dbabc41 -- sdk/firmware/FM-1_015.fwsc THIRD_PARTY.md
+          cp "$RUNNER_TEMP/fm1-open/sdk/firmware/FM-1_015.fwsc" app/src/main/assets/fm1/
+          echo "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a  app/src/main/assets/fm1/FM-1_015.fwsc" | sha256sum -c -
+          cp "$RUNNER_TEMP/fm1-open/THIRD_PARTY.md" app/src/main/assets/fm1/M-VAVE-NOTICES.md
           python3 tools/prepare_offline.py app/src/main/assets/fm1
           test -s app/src/main/assets/fm1/fm1_web.wasm
       - name: Build installable debug APK
         run: gradle --no-daemon assembleDebug
       - name: Prepare APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk FM1-RM-v0.2.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk FM1-RM-v0.2.1.apk
       - name: Upload Galaxy S25 installable APK
         uses: actions/upload-artifact@v4
         with:
-          name: FM1-RM-v0.2.0
-          path: FM1-RM-v0.2.0.apk
+          name: FM1-RM-v0.2.1
+          path: FM1-RM-v0.2.1.apk
           if-no-files-found: error

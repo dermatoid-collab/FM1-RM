@@ -1,6 +1,3 @@
-# FM1-RM v0.2.0
-
-Android offline wrapper around fm1-emu v0.6.0 by Joakim Eriksson (MIT).
-GitHub Actions builds upstream WebAssembly and bundles the web UI in the APK.
-No runtime Internet permission. Open a locally obtained .fwsc file; firmware and flash saves are handled by the upstream application on the local origin. No firmware packages are distributed in this APK. Existing saves on the v0.1.0 remote origin do not migrate automatically. Backup export via blob URL remains unsupported by the Android wrapper. External links open in the browser.
-Build only through GitHub Actions. Device audio and offline boot require validation.
+# FM1-RM v0.2.1
+Android offline wrapper around fm1-emu v0.6.0 by Joakim Eriksson (MIT). Bundles unmodified M-VAVE V15 recovery image from https://github.com/m-vave/fm1_open/tree/4c7496daac04a95ff10d1afdcc8f9ead2dbabc41 under Apache-2.0 as expressly documented in THIRD_PARTY.md. Firmware SHA-256 verified against the official manifest. Licenses and notices included in APK assets.
+Tap Start to boot V15. Load Firmware imports a local .fwsc; firmware and save controls are exposed in embedded mode. Imported firmware persistence is handled by upstream IndexedDB. No runtime network permission. Other firmwares not bundled. Backup export via blob URL remains unsupported. Build through GitHub Actions only. Device tests required.
