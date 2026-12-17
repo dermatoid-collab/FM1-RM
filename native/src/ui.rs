@@ -14,6 +14,15 @@ const STEP_FIRST: Duration = Duration::from_millis(450);
 const STEP_EVERY: Duration = Duration::from_millis(110);
 /// `Ptr::grab` of the step buttons: STEP_GRAB + index into panel::STEPS.
 const STEP_GRAB: i32 = 500;
+/// `Ptr::grab` of the FM-1 screen: swiped up / down it turns PRESETS, left / right SELECT.
+const LCD_GRAB: i32 = 600;
+/// Panel pixels of swipe on the screen before its direction is chosen, and per click.
+const LCD_LOCK: f32 = 14.0;
+const LCD_PER_PRESET: f32 = 48.0;
+const LCD_PER_SELECT: f32 = 36.0;
+/// ENCS indices of SELECT and PRESETS.
+const ENC_SELECT: i32 = 0;
+const ENC_PRESETS: i32 = 1;
 
 const NKEY: i32 = 37;
 /// Panel pixels of drag per encoder click (the page's 12, a little finer for a finger).
@@ -22,9 +31,14 @@ const DRAG_PER_CLICK: f32 = 10.0;
 #[derive(Clone, Copy)]
 struct Ptr {
     grab: i32,
+    last_x: f32,
     last_y: f32,
     acc: f32,
     held: i32,
+    /// the screen: where the finger went down, and the swipe's direction once chosen
+    /// (0 not yet, 1 up / down, 2 left / right)
+    start: (f32, f32),
+    axis: u8,
 }
 
 pub struct Ui {
@@ -184,6 +198,7 @@ impl Ui {
             Some(panel::Ctl::Pot) => (7, 0.0),
             Some(panel::Ctl::Btn(id)) | Some(panel::Ctl::Key(id)) => (100 + id as i32, 0.0),
             Some(panel::Ctl::Step(i)) => (STEP_GRAB + i as i32, 0.0),
+            Some(panel::Ctl::Lcd) => (LCD_GRAB, 0.0),
             None => (-1, 0.0),
         }
     }
@@ -274,7 +289,7 @@ impl Ui {
     /// A finger down at panel coordinates. Returns the SMK-37 velocity to set first, if any.
     pub fn down(&mut self, id: i32, x: f32, y: f32, out: &mut Vec<Action>, vel: &mut Option<u32>) {
         let (grab, hy) = self.hit(x, y);
-        let mut p = Ptr { grab, last_y: y, acc: 0.0, held: -1 };
+        let mut p = Ptr { grab, last_x: x, last_y: y, acc: 0.0, held: -1, start: (x, y), axis: 0 };
         if (100..200).contains(&grab) {
             p.held = grab - 100;
             if self.board == 1 && p.held < NKEY {
@@ -308,6 +323,8 @@ impl Ui {
                 }
                 self.press(p.held, out);
             }
+        } else if self.board == 0 && p.grab == LCD_GRAB {
+            self.swipe(&mut p, x, y, out);
         } else if self.board == 1 && p.grab >= 300 {
             self.slide(p.grab, y, out);
         } else if p.grab >= 0 && p.grab < if self.board == 1 { 8 } else { 7 } {
@@ -324,8 +341,38 @@ impl Ui {
             let v = self.pot as f32 + (p.last_y - y) * 4.0;
             self.set_pot(v, out);
         }
+        p.last_x = x;
         p.last_y = y;
         self.pointers.insert(id, p);
+    }
+
+    /// A finger swiping the FM-1's screen: once it has gone LCD_LOCK one way, up / down turns
+    /// PRESETS (up: next) and left / right turns SELECT (right: next), one click per step.
+    fn swipe(&mut self, p: &mut Ptr, x: f32, y: f32, out: &mut Vec<Action>) {
+        if p.axis == 0 {
+            let (dx, dy) = (x - p.start.0, y - p.start.1);
+            if dx.abs().max(dy.abs()) < LCD_LOCK {
+                return;
+            }
+            p.axis = if dy.abs() >= dx.abs() { 1 } else { 2 };
+            p.last_x = p.start.0;
+            p.last_y = p.start.1;
+        }
+        let (enc, per) = if p.axis == 1 {
+            p.acc += p.last_y - y;
+            (ENC_PRESETS, LCD_PER_PRESET)
+        } else {
+            p.acc += x - p.last_x;
+            (ENC_SELECT, LCD_PER_SELECT)
+        };
+        while p.acc >= per {
+            p.acc -= per;
+            self.turn(enc, 1, out);
+        }
+        while p.acc <= -per {
+            p.acc += per;
+            self.turn(enc, -1, out);
+        }
     }
 
     /// One click of a step button's encoder.
@@ -370,5 +417,38 @@ impl Ui {
         for id in ids {
             self.up(id, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encs(out: &[Action]) -> Vec<(u8, i32)> {
+        out.iter().filter_map(|a| match a { Action::Enc { enc, clicks } => Some((*enc, *clicks)), _ => None }).collect()
+    }
+
+    #[test]
+    fn screen_swipes_turn_presets_and_select() {
+        let (mut u, mut out, mut vel) = (Ui::new(), Vec::new(), None);
+        let (cx, cy) = ((panel::LCD_X + 240) as f32, (panel::LCD_Y + 240) as f32);
+        // a tap: nothing
+        u.down(1, cx, cy, &mut out, &mut vel);
+        u.moved(1, cx + 5.0, cy - 5.0, &mut out, &mut vel);
+        u.up(1, &mut out);
+        assert!(out.is_empty());
+        // up 100: PRESETS (matrix encoder 6) +2, sideways wobble ignored
+        u.down(2, cx, cy, &mut out, &mut vel);
+        for k in 1..=10 {
+            u.moved(2, cx + (k % 2) as f32 * 8.0, cy - 10.0 * k as f32, &mut out, &mut vel);
+        }
+        u.up(2, &mut out);
+        assert_eq!(encs(&out), vec![(6, 1), (6, 1)]);
+        out.clear();
+        // left 80: SELECT (matrix encoder 0) -2
+        u.down(3, cx, cy, &mut out, &mut vel);
+        u.moved(3, cx - 80.0, cy + 6.0, &mut out, &mut vel);
+        u.up(3, &mut out);
+        assert_eq!(encs(&out), vec![(0, -1), (0, -1)]);
     }
 }

@@ -5,7 +5,7 @@
 //! pill keys (F3..G5) across the bottom.
 //!
 //! FM1-RM changes (marked "FM1-RM"): PRESET -/+ step buttons where OCT-/OCT+ were, and the OCT
-//! buttons in a tray of their own below them.
+//! buttons in a tray of their own below them; the screen reported by `hit` as `Ctl::Lcd`.
 
 pub const W: usize = 1280;
 pub const H: usize = 820;
@@ -114,6 +114,8 @@ pub enum Ctl {
     Key(u8),
     /// FM1-RM: a step button, an index into `STEPS` (one click of an encoder a press).
     Step(usize),
+    /// FM1-RM: the screen (480 x 480 panel pixels at LCD_X, LCD_Y), swiped as encoders.
+    Lcd,
 }
 
 /// FM1-RM: buttons that turn an encoder one click a press, beside the knob (a knob is hard to
@@ -195,6 +197,10 @@ pub fn hit(x: f32, y: f32) -> Option<Ctl> {
         if inside(px, py, w, h) {
             return Some(Ctl::Btn(id));
         }
+    }
+    // FM1-RM: the screen
+    if inside(LCD_X, LCD_Y, 480, 480) {
+        return Some(Ctl::Lcd);
     }
     // black keys first: they sit above the white row
     let mut ks = keys();

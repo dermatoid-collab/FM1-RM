@@ -45,6 +45,9 @@ export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.
   quello (la prima volta: V15 per l'FM-1, il firmware M-VAVE per l'SMK-37).
 - Tasti e pulsanti: tocco (più dita insieme; scorrendo sui tasti si fa glissando).
   Encoder: trascina in su/giù. MASTER: trascina in su/giù.
+- FM-1, aggiunte rispetto all'originale: **PRESET− / PRESET+** accanto alle manopole (un passo
+  di PRESETS a tocco, tenuti premuti scorrono), con OCT− / OCT+ spostati sotto; sullo **schermo**
+  scorri in su/giù per cambiare preset, a destra/sinistra per SELECT.
 - Riga di stato: velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
   di emulazione, buffer audio, underrun.
 - L'emulazione si ferma quando l'app va in background e riparte (dalla flash salvata) quando torna
