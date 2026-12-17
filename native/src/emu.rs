@@ -73,24 +73,34 @@ pub fn parse_records(bytes: &[u8]) -> Result<Vec<(u32, &[u8])>, String> {
     Ok(bytes.chunks_exact(RECORD).map(|r| (u32::from_le_bytes(r[..4].try_into().unwrap()), &r[4..])).collect())
 }
 
+/// A machine for a firmware package (.fwsc) with its saved flash sectors over it.
+pub fn new_machine(pkg: &[u8], saved: Option<&[u8]>, o: &BootOptions) -> Result<machine::Machine, String> {
+    let opts = machine::Options {
+        mhz: o.mhz as u64,
+        jit: o.jit,
+        flash_part: if o.flash_part == 1 { fm1_soc::FlashPart::Uc25hq80 } else { fm1_soc::FlashPart::P25q80 },
+        // as the web page and the plugin boot, so their saves and ours are the same
+        sfc: false,
+        ..Default::default()
+    };
+    let mut m = machine::Machine::from_package(pkg, None, &opts)?;
+    if let Some(bytes) = saved.filter(|b| !b.is_empty()) {
+        // a save that does not fit this firmware is left out, not fatal
+        if let Ok(sectors) = parse_records(bytes) {
+            let _ = m.restore_sectors(&sectors);
+        }
+    }
+    Ok(m)
+}
+
 impl Emu {
     /// Boot a firmware package (.fwsc) with its saved flash sectors over it, and start running.
     pub fn boot(pkg: &[u8], saved: Option<&[u8]>, o: &BootOptions) -> Result<Emu, String> {
-        let opts = machine::Options {
-            mhz: o.mhz as u64,
-            jit: o.jit,
-            flash_part: if o.flash_part == 1 { fm1_soc::FlashPart::Uc25hq80 } else { fm1_soc::FlashPart::P25q80 },
-            // as the web page and the plugin boot, so their saves and ours are the same
-            sfc: false,
-            ..Default::default()
-        };
-        let mut m = machine::Machine::from_package(pkg, None, &opts)?;
-        if let Some(bytes) = saved.filter(|b| !b.is_empty()) {
-            // a save that does not fit this firmware is left out, not fatal
-            if let Ok(sectors) = parse_records(bytes) {
-                let _ = m.restore_sectors(&sectors);
-            }
-        }
+        let m = new_machine(pkg, saved, o)?;
+        Self::start(m)
+    }
+
+    fn start(m: machine::Machine) -> Result<Emu, String> {
         let board = m.soc.board;
         let shared = Arc::new(Shared {
             cmds: Mutex::new(Vec::new()),

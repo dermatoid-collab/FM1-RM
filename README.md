@@ -40,7 +40,7 @@ export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.
 ## Uso
 
 - **☰**: libreria, firmware M-VAVE (FM-1 V15, SMK-37 016), apri `.fwsc` da file, riavvio,
-  colore pannello, riga di stato, licenze.
+  colore pannello, riga di stato, licenze; con InfeKt, "Suoni InfeKt" (vedi sotto).
 - **FM-1 ⇄ SMK-37**, accanto a ☰: passa all'altro strumento, con l'ultimo firmware usato su
   quello (la prima volta: V15 per l'FM-1, il firmware M-VAVE per l'SMK-37).
 - Tasti e pulsanti: tocco (più dita insieme; scorrendo sui tasti si fa glissando).
@@ -49,6 +49,26 @@ export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.
   di emulazione, buffer audio, underrun.
 - L'emulazione si ferma quando l'app va in background e riparte (dalla flash salvata) quando torna
   in primo piano.
+
+### Suoni di InfeKt
+
+Il file firmware di InfeKt non contiene suoni: sull'FM-1 vero l'installatore web li manda via
+USB. L'app fa lo stesso dentro l'emulatore (cavo USB emulato, stesso protocollo, con le risposte
+del firmware), poi tiene la flash risultante come salvataggio di InfeKt.
+
+- Al primo avvio di InfeKt l'app scarica dal sito di InfeKt il suo pacchetto di installazione
+  (`infekt-fm1_installer_1.26.0.zip`, 2,1 MB, verificato) e installa i banchi di fabbrica A e B
+  (256 suoni) e le 9 wavetable di Sete. Il pacchetto resta sul telefono.
+- **☰ → Suoni InfeKt → Importa suoni da file**: si possono scegliere più file insieme.
+  - il pacchetto di installazione `.zip` di InfeKt (scaricato a parte, per esempio senza rete):
+    installa banchi A e B e wavetable;
+  - `.syx` o `.mid` con suoni InfeKt o Access Virus (single dump): si sceglie il banco A–F, i
+    suoni vanno dal posto 1 in poi, un file dopo l'altro; oppure "dove dice il file" per i backup
+    di InfeKt e i banchi di fabbrica, che portano scritto il loro banco;
+  - `W12_nome.wav`: una forma d'onda a ciclo singolo nella wavetable 12 (da 2 a 63).
+
+I banchi e le wavetable sono degli autori di InfeKt e dei loro sound designer (Vengeance Sound,
+Alan Marcero, Sete) e non sono nell'APK.
 
 ## Build
 

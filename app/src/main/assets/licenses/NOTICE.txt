@@ -19,3 +19,9 @@ https://creativecommons.org/licenses/by/4.0/), joined in the app with fm1-emu's 
 Firmware descriptions and pictures belong to their makers.
 
 FM1-RM is not affiliated with M-VAVE or The Firmware Hub.
+
+InfeKt-FM1's factory banks and wavetables are not in this app. When asked (or on InfeKt's first
+start) the app downloads InfeKt's own installer package from its site
+(https://j0kerpack.github.io/InfeKt-FM1/) and sends them to the emulated FM-1 as that package's
+installer does. Factory banks: Manuel Schleis (Vengeance Sound), Alan Marcero, Sete; wavetables:
+Sete; distributed with InfeKt-FM1 with their permission.

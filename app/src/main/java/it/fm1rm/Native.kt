@@ -33,6 +33,12 @@ object Native {
     /** MIDI bytes into the MIDI IN jack. */
     @JvmStatic external fun midi(data: ByteArray, offset: Int, length: Int)
 
+    /**
+     * InfeKt-FM1's sounds into a firmware's flash, over an emulated USB cable (the machine must be
+     * stopped): `0, len16, report, save records` or `1, len16, error`. See InfeKt.kt.
+     */
+    @JvmStatic external fun infektInstall(pkg: ByteArray, saved: ByteArray?, jobs: ByteArray, mhz: Int, flashPart: Int, jit: Boolean): ByteArray
+
     @JvmStatic external fun status(): String
     @JvmStatic external fun setTheme(id: Int)
     @JvmStatic external fun themeCount(): Int

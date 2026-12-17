@@ -13,6 +13,7 @@ mod panel_smk;
 
 pub mod audio;
 pub mod emu;
+pub mod infekt;
 pub mod perf;
 pub mod ring;
 pub mod ui;
@@ -90,6 +91,74 @@ pub extern "system" fn Java_it_fm1rm_Native_boot<'l>(
         }
         Err(why) => jstr(&mut env, &why),
     }
+}
+
+/// InfeKt-FM1's sounds into a firmware's flash (infekt.rs), on a machine of its own with a USB
+/// cable: the running one should be stopped first. `jobs`: a list of
+/// `1 bank(0..5, 0xFF = the file's own) slot len32 file` and `2 slot namelen name len32 wav`
+/// (lengths big-endian). Returns `0 len16 report records` or `1 len16 error`.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_infektInstall<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    pkg: JByteArray<'l>,
+    saved: JByteArray<'l>,
+    jobs: JByteArray<'l>,
+    mhz: jint,
+    flash_part: jint,
+    jit: jboolean,
+) -> jbyteArray {
+    let answer = |env: &mut JNIEnv, code: u8, text: &str, rest: &[u8]| {
+        let t = text.as_bytes();
+        let t = &t[..t.len().min(65535)];
+        let mut out = vec![code, (t.len() >> 8) as u8, t.len() as u8];
+        out.extend_from_slice(t);
+        out.extend_from_slice(rest);
+        jbytes(env, &out)
+    };
+    let (Ok(pkg), Ok(blob)) = (env.convert_byte_array(&pkg), env.convert_byte_array(&jobs)) else {
+        return answer(&mut env, 1, "dati non leggibili", &[]);
+    };
+    let saved = if saved.is_null() { None } else { env.convert_byte_array(&saved).ok() };
+    let Some(jobs) = parse_jobs(&blob) else { return answer(&mut env, 1, "richiesta non valida", &[]) };
+    let o = BootOptions { mhz: mhz.clamp(10, 480) as u32, flash_part: flash_part as u32, jit: jit != 0 };
+    let r = std::panic::catch_unwind(|| infekt::install(&pkg, saved.as_deref(), &o, &jobs));
+    match r {
+        Ok(Ok(out)) => answer(&mut env, 0, &out.report, &out.records),
+        Ok(Err(why)) => answer(&mut env, 1, &why, &[]),
+        Err(_) => answer(&mut env, 1, "errore interno dell'emulatore", &[]),
+    }
+}
+
+fn parse_jobs(b: &[u8]) -> Option<Vec<infekt::Job>> {
+    let mut i = 0;
+    let mut jobs = Vec::new();
+    let take = |i: &mut usize, n: usize| -> Option<&[u8]> {
+        let s = b.get(*i..*i + n)?;
+        *i += n;
+        Some(s)
+    };
+    let len32 = |s: &[u8]| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize;
+    while i < b.len() {
+        let kind = take(&mut i, 1)?[0];
+        match kind {
+            1 => {
+                let h = take(&mut i, 6)?.to_vec();
+                let file = take(&mut i, len32(&h[2..6]))?.to_vec();
+                jobs.push(infekt::Job::Bank { bank: (h[0] != 0xFF).then_some(h[0]), slot: h[1], file });
+            }
+            2 => {
+                let slot = take(&mut i, 1)?[0];
+                let nl = take(&mut i, 1)?[0] as usize;
+                let name = String::from_utf8_lossy(take(&mut i, nl)?).into_owned();
+                let l = len32(take(&mut i, 4)?);
+                let wav = take(&mut i, l)?.to_vec();
+                jobs.push(infekt::Job::Wave { slot, name, wav });
+            }
+            _ => return None,
+        }
+    }
+    Some(jobs)
 }
 
 /// Stop the machine. Returns its save records (empty when the flash is as booted), or null

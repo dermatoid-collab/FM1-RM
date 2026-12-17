@@ -39,6 +39,7 @@ class MainActivity : Activity() {
     /** boots, stops and file work, in order, off the UI thread */
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var running: Store.Firmware? = null
+    private val infekt by lazy { InfeKt(this) }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -139,6 +140,12 @@ class MainActivity : Activity() {
 
     /** Stop what runs (saving it) and boot [fw] with its save. */
     private fun start(fw: Store.Firmware) {
+        // InfeKt without its sounds (a first start): its factory banks and waves first
+        if (InfeKt.isInfekt(fw) && store.save(fw) == null && !store.infektTried(fw.key)) {
+            store.setInfektTried(fw.key)
+            infektFactory(fw, ask = false)
+            return
+        }
         worker.execute {
             stopMachine()
             val why = try {
@@ -264,6 +271,12 @@ class MainActivity : Activity() {
             }
             sub.setGroupCheckable(1, true, true)
         }
+        if (InfeKt.isInfekt(running)) {
+            val sub = m.addSubMenu(0, 9, 3, "Suoni InfeKt")
+            sub.add(0, 20, 0, "Installa banchi di fabbrica A e B e wavetable" + if (infekt.haveZip()) "" else " (scarica dal sito InfeKt)")
+            sub.add(0, 21, 1, "Importa suoni da file (.zip, .syx, .mid, .wav)…")
+            sub.add(0, 22, 2, "Sito di InfeKt (guida, download)")
+        }
         m.add(0, 5, 4, if (store.showStatus) "Nascondi stato" else "Mostra stato")
         m.add(0, 6, 5, "Informazioni e licenze")
         pm.setOnMenuItemClickListener { item ->
@@ -278,6 +291,9 @@ class MainActivity : Activity() {
                 6 -> about()
                 7 -> startActivity(Intent(this, LibraryActivity::class.java))
                 8 -> smkStock()
+                20 -> running?.let { infektFactory(it, ask = true) }
+                21 -> openImport()
+                22 -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(InfeKt.SITE)))
                 in 100 until 100 + Native.themeCount() -> {
                     store.theme = item.itemId - 100
                     Native.setTheme(store.theme)
@@ -301,6 +317,11 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_IMPORT && resultCode == RESULT_OK && data != null) {
+            val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
+            importFiles(uris)
+            return
+        }
         val uri = data?.data
         if (requestCode != REQ_OPEN || resultCode != RESULT_OK || uri == null) return
         worker.execute {
@@ -312,6 +333,106 @@ class MainActivity : Activity() {
                 main.post { start(fw) }
             } catch (e: Exception) {
                 main.post { toast("Apertura non riuscita: ${e.message}") }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- InfeKt's sounds
+
+    /** InfeKt's factory banks A and B and its wavetables: from the package kept, else downloaded. */
+    private fun infektFactory(fw: Store.Firmware, ask: Boolean) {
+        val go = {
+            runInfekt(fw, "Suoni di fabbrica di InfeKt", if (infekt.haveZip()) "Preparo i banchi…" else "Scarico il pacchetto di InfeKt dal suo sito (2,1 MB)…") { say ->
+                infekt.jobsFromZip(infekt.factoryZip { n, total ->
+                    say("Scarico il pacchetto di InfeKt dal suo sito: ${n / 1024} KB" + if (total > 0) " di ${total / 1024} KB" else "")
+                })
+            }
+        }
+        if (!ask) return go()
+        AlertDialog.Builder(this)
+            .setTitle("Banchi di fabbrica di InfeKt")
+            .setMessage("Installo i 256 suoni di fabbrica nei banchi A e B e le 9 wavetable di Sete. " +
+                "I suoni che hai salvato nei banchi A e B vengono sostituiti; i banchi C-F restano come sono.")
+            .setPositiveButton("Installa") { _, _ -> go() }
+            .setNegativeButton("Annulla", null)
+            .setOnDismissListener { hideSystemBars() }
+            .show()
+    }
+
+    private fun openImport() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, REQ_IMPORT)
+    }
+
+    /** Files for InfeKt: read them, ask for the bank when patches are among them, put them in. */
+    private fun importFiles(uris: List<Uri>) {
+        val fw = running ?: store.current ?: return
+        if (!InfeKt.isInfekt(fw)) return toast("Apri prima InfeKt")
+        worker.execute {
+            val files = try {
+                uris.map { u ->
+                    val bytes = contentResolver.openInputStream(u)!!.use { it.readBytes() }
+                    require(bytes.size <= 16 shl 20) { "${displayName(u)}: file troppo grande" }
+                    displayName(u) to bytes
+                }
+            } catch (e: Exception) {
+                main.post { toast("Lettura non riuscita: ${e.message}") }
+                return@execute
+            }
+            val patches = files.any { (n, _) -> !n.endsWith(".zip", true) && !n.endsWith(".wav", true) }
+            main.post {
+                if (!patches) {
+                    runInfekt(fw, "Importa in InfeKt", "Preparo…") { infekt.jobsFromFiles(files, null) }
+                    return@post
+                }
+                val choices = arrayOf("Dove dice il file (backup o banchi di fabbrica)") + "ABCDEF".map { "Banco $it" }
+                AlertDialog.Builder(this)
+                    .setTitle("In quale banco? (${files.size} file)")
+                    .setItems(choices) { _, which ->
+                        val bank = if (which == 0) null else which - 1
+                        runInfekt(fw, "Importa in InfeKt", "Preparo…") { infekt.jobsFromFiles(files, bank) }
+                    }
+                    .setNegativeButton("Annulla", null)
+                    .setOnDismissListener { hideSystemBars() }
+                    .show()
+            }
+        }
+    }
+
+    /**
+     * Stop the machine (saving it), make the jobs ([jobs], off the UI thread, may report
+     * progress), put them into [fw]'s flash, then play [fw] again.
+     */
+    private fun runInfekt(fw: Store.Firmware, title: String, first: String, jobs: ((String) -> Unit) -> List<InfeKt.Job>) {
+        val dlg = AlertDialog.Builder(this).setTitle(title).setMessage(first).setCancelable(false).show()
+        val say = { s: String -> main.post { dlg.setMessage(s) }; Unit }
+        worker.execute {
+            stopMachine()
+            val result = try {
+                val j = jobs(say)
+                say("Installo i suoni in InfeKt (il firmware li riceve come dal cavo USB)…")
+                Result.success(infekt.install(store, fw, j))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            main.post {
+                dlg.dismiss()
+                result.onSuccess { toast("InfeKt: $it") }
+                result.onFailure { e ->
+                    AlertDialog.Builder(this)
+                        .setTitle("Suoni InfeKt non installati")
+                        .setMessage("${e.message}\n\nSenza connessione puoi scaricare sul telefono il pacchetto di installazione di InfeKt " +
+                            "(${InfeKt.ZIP_NAME}, dal suo sito) e aprirlo da ☰ → Suoni InfeKt → Importa suoni da file.")
+                        .setPositiveButton("OK", null)
+                        .setOnDismissListener { hideSystemBars() }
+                        .show()
+                }
+                start(fw)
             }
         }
     }
@@ -337,5 +458,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_OPEN = 1
+        private const val REQ_IMPORT = 2
     }
 }

@@ -159,6 +159,10 @@ class Store(private val context: Context) {
     /** The first SMK-37 firmware the APK carries (when M-VAVE's own cannot be had). */
     fun bundledSmk(): Firmware? = all().firstOrNull { it.board == 1 && it.asset != null }
 
+    /** InfeKt's factory sounds were tried (installed, or offered and failed) for package [key]. */
+    fun infektTried(key: String) = prefs.getBoolean("infekt_tried:$key", false)
+    fun setInfektTried(key: String) = prefs.edit().putBoolean("infekt_tried:$key", true).apply()
+
     var theme: Int
         get() = prefs.getInt("theme", 0)
         set(v) = prefs.edit().putInt("theme", v).apply()
