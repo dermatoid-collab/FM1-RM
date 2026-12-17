@@ -7,6 +7,13 @@ use crate::{panel, panel_smk};
 use fm1_soc::smk::{ANALOG_MOD, ANALOG_PITCH, MOD_REST, PITCH_REST};
 use fm1_soc::Action;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// A step button held: it steps again after this, then every STEP_EVERY.
+const STEP_FIRST: Duration = Duration::from_millis(450);
+const STEP_EVERY: Duration = Duration::from_millis(110);
+/// `Ptr::grab` of the step buttons: STEP_GRAB + index into panel::STEPS.
+const STEP_GRAB: i32 = 500;
 
 const NKEY: i32 = 37;
 /// Panel pixels of drag per encoder click (the page's 12, a little finer for a finger).
@@ -36,6 +43,8 @@ pub struct Ui {
     pot: u16,
     analog: [u16; 23],
     pointers: HashMap<i32, Ptr>,
+    /// the FM-1's step buttons held, and when each steps next
+    steps: [Option<Instant>; 2],
     /// something changed since the last draw
     dirty: bool,
 }
@@ -58,6 +67,7 @@ impl Ui {
             pot: 900,
             analog: [0; 23],
             pointers: HashMap::new(),
+            steps: [None; 2],
             dirty: true,
         };
         u.set_board(0);
@@ -70,6 +80,7 @@ impl Ui {
         self.holds = [0; 64];
         self.down = [false; 64];
         self.pointers.clear();
+        self.steps = [None; 2];
         self.analog = [0; 23];
         self.analog[ANALOG_PITCH as usize] = PITCH_REST;
         self.analog[ANALOG_MOD as usize] = MOD_REST;
@@ -138,6 +149,7 @@ impl Ui {
                 down: &std::array::from_fn(|i| self.down[i]),
                 leds: &self.leds,
                 turning: &std::array::from_fn(|i| self.turning[i]),
+                steps: &std::array::from_fn(|i| self.steps[i].is_some()),
             };
             panel::draw(&mut self.buf, &self.base, &st, theme);
         }
@@ -171,6 +183,7 @@ impl Ui {
             Some(panel::Ctl::Enc(i)) => (i as i32, 0.0),
             Some(panel::Ctl::Pot) => (7, 0.0),
             Some(panel::Ctl::Btn(id)) | Some(panel::Ctl::Key(id)) => (100 + id as i32, 0.0),
+            Some(panel::Ctl::Step(i)) => (STEP_GRAB + i as i32, 0.0),
             None => (-1, 0.0),
         }
     }
@@ -270,6 +283,11 @@ impl Ui {
             self.press(p.held, out);
         } else if self.board == 1 && grab >= 200 {
             self.slide(grab, y, out);
+        } else if self.board == 0 && (STEP_GRAB..STEP_GRAB + 2).contains(&grab) {
+            let i = (grab - STEP_GRAB) as usize;
+            self.step(i, out);
+            self.steps[i] = Some(Instant::now() + STEP_FIRST);
+            self.dirty = true;
         }
         self.pointers.insert(id, p);
     }
@@ -310,8 +328,31 @@ impl Ui {
         self.pointers.insert(id, p);
     }
 
+    /// One click of a step button's encoder.
+    fn step(&mut self, i: usize, out: &mut Vec<Action>) {
+        let (_, enc, clicks, ..) = panel::STEPS[i];
+        self.turn(enc as i32, clicks, out);
+    }
+
+    /// Time passing (every frame): a held step button repeats.
+    pub fn tick(&mut self, out: &mut Vec<Action>) {
+        let now = Instant::now();
+        for i in 0..self.steps.len() {
+            if let Some(due) = self.steps[i] {
+                if now >= due {
+                    self.step(i, out);
+                    self.steps[i] = Some(now + STEP_EVERY);
+                }
+            }
+        }
+    }
+
     pub fn up(&mut self, id: i32, out: &mut Vec<Action>) {
         let Some(p) = self.pointers.remove(&id) else { return };
+        if self.board == 0 && (STEP_GRAB..STEP_GRAB + 2).contains(&p.grab) {
+            self.steps[(p.grab - STEP_GRAB) as usize] = None;
+            self.dirty = true;
+        }
         if p.held >= 0 {
             self.unpress(p.held, out);
         }

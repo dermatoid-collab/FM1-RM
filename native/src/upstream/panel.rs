@@ -3,6 +3,9 @@
 //! ALGORITHM top left with OCT- / OCT+ under them, the screen in the
 //! middle, KNOB1-4 and two rows of six buttons on the right, and the 27
 //! pill keys (F3..G5) across the bottom.
+//!
+//! FM1-RM changes (marked "FM1-RM"): PRESET -/+ step buttons where OCT-/OCT+ were, and the OCT
+//! buttons in a tray of their own below them.
 
 pub const W: usize = 1280;
 pub const H: usize = 820;
@@ -109,7 +112,17 @@ pub enum Ctl {
     Btn(u8),
     /// A note key: its matrix key id (14..40).
     Key(u8),
+    /// FM1-RM: a step button, an index into `STEPS` (one click of an encoder a press).
+    Step(usize),
 }
+
+/// FM1-RM: buttons that turn an encoder one click a press, beside the knob (a knob is hard to
+/// turn by one click with a finger): (label, index into `ENCS`, clicks, x, y, w, h). PRESET -/+
+/// sit where OCT-/OCT+ were; those moved to a tray below.
+pub const STEPS: [(&str, usize, i32, usize, usize, usize, usize); 2] =
+    [("PRESET-", 1, -1, 62, 398, 112, 44), ("PRESET+", 1, 1, 186, 398, 112, 44)];
+/// FM1-RM: the OCT buttons' tray (below the PRESET step buttons').
+pub const OCT_Y: usize = 484;
 
 /// Encoders: (label, matrix encoder, centre x, centre y, radius).
 pub const ENCS: [(&str, u8, f32, f32, f32); 7] = [
@@ -125,7 +138,7 @@ pub const POT: (f32, f32, f32) = (110.0, 135.0, 44.0);
 
 /// Buttons: (label, matrix id, x, y, w, h).
 pub fn buttons() -> Vec<(&'static str, u8, usize, usize, usize, usize)> {
-    let mut v = vec![("OCT-", 0, 62, 398, 112, 44), ("OCT+", 1, 186, 398, 112, 44)];
+    let mut v = vec![("OCT-", 0, 62, OCT_Y, 112, 44), ("OCT+", 1, 186, OCT_Y, 112, 44)];
     let rows: [[(&str, u8); 6]; 2] = [
         [("FX", 2), ("SCL", 3), ("ENV", 4), ("LFO", 5), ("EDIT", 6), ("GLO", 7)],
         [("HOME", 8), ("SAVE", 9), ("ARP", 10), ("SEQ", 11), ("PLAY", 12), ("REC", 13)],
@@ -173,6 +186,11 @@ pub fn hit(x: f32, y: f32) -> Option<Ctl> {
         return Some(Ctl::Pot);
     }
     let inside = |px: usize, py: usize, w: usize, h: usize| x >= px as f32 && x < (px + w) as f32 && y >= py as f32 && y < (py + h) as f32;
+    for (i, &(_, _, _, px, py, w, h)) in STEPS.iter().enumerate() {
+        if inside(px, py, w, h) {
+            return Some(Ctl::Step(i));
+        }
+    }
     for (_, id, px, py, w, h) in buttons() {
         if inside(px, py, w, h) {
             return Some(Ctl::Btn(id));
@@ -322,6 +340,7 @@ pub fn base(theme: &Theme) -> Vec<u32> {
     rrect(&mut b, 352.0, 24.0, 516.0, 516.0, 22.0, 0x0e0e10, 0x0b0b0c);
     // OCT tray, button tray, keyboard tray
     rrect(&mut b, 50.0, 388.0, 260.0, 64.0, 14.0, theme.tray, theme.tray);
+    rrect(&mut b, 50.0, OCT_Y as f32 - 10.0, 260.0, 64.0, 14.0, theme.tray, theme.tray);
     rrect(&mut b, 896.0, 222.0, 360.0, 160.0, 16.0, theme.tray, theme.tray);
     rrect(&mut b, 34.0, 562.0, 1212.0, 236.0, 26.0, 0x2f2f33, 0x27272a);
     // knob labels
@@ -335,6 +354,9 @@ pub fn base(theme: &Theme) -> Vec<u32> {
     text(&mut b, 640.0, 552.0 - 2.0, "FM-1  FELUCCA", 1, theme.brand);
     // the buttons' and keys' shadows
     for (_, _, x, y, w, h) in buttons() {
+        rrect(&mut b, x as f32 + 1.0, y as f32 + 3.0, w as f32, h as f32, 9.0, 0x1c1d20, 0x1c1d20);
+    }
+    for &(_, _, _, x, y, w, h) in STEPS.iter() {
         rrect(&mut b, x as f32 + 1.0, y as f32 + 3.0, w as f32, h as f32, 9.0, 0x1c1d20, 0x1c1d20);
     }
     for (_, x, y, w, h, _) in keys() {
@@ -373,6 +395,8 @@ pub struct State<'a> {
     pub down: &'a [bool; 41],
     pub leds: &'a [f32; 41],
     pub turning: &'a [u32; 8],
+    /// FM1-RM: the step buttons held
+    pub steps: &'a [bool; 2],
 }
 
 /// LED fraction -> brightness: a fully lit LED is on ~1 tick in 11. As the eye sees it (about the square root of the
@@ -414,6 +438,12 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State, theme: &Theme) {
         rrect(buf, x as f32, y as f32 + off, w as f32, h as f32, 9.0, top, bot);
         let ink = if led > 0.5 { 0x2a1a03 } else { theme.btn_ink };
         text(buf, (x + w / 2) as f32, (y + h / 2) as f32 - 7.0 + off, name, 2, ink);
+    }
+    // FM1-RM: the step buttons (no LED)
+    for (i, &(name, _, _, x, y, w, h)) in STEPS.iter().enumerate() {
+        let off = if st.steps[i] { 2.0 } else { 0.0 };
+        rrect(buf, x as f32, y as f32 + off, w as f32, h as f32, 9.0, theme.btn_top, theme.btn_bot);
+        text(buf, (x + w / 2) as f32, (y + h / 2) as f32 - 7.0 + off, name, 2, theme.btn_ink);
     }
     // note keys: pills with a ridge; pressed and lit keys glow
     for (id, x, y, w, h, _) in keys() {
@@ -525,6 +555,7 @@ mod tests {
             down: &[false; 41],
             leds: &[0.0; 41],
             turning: &[0; 8],
+            steps: &[false; 2],
         };
         draw(&mut buf, &b, &st, t);
         assert_eq!(buf.len(), W * H);
@@ -546,6 +577,7 @@ mod tests {
             down: &[false; 41],
             leds: &[0.0; 41],
             turning: &[0; 8],
+            steps: &[false; 2],
         };
         draw(&mut buf_cool, &b_cool, &st, cool);
         draw(&mut buf_black, &b_black, &st, black);

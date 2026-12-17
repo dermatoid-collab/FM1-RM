@@ -233,6 +233,10 @@ extern "C" {
 /// Returns true when it drew.
 #[no_mangle]
 pub extern "system" fn Java_it_fm1rm_Native_draw<'l>(env: JNIEnv<'l>, _c: JClass<'l>, bitmap: JObject<'l>) -> jboolean {
+    // (a step button held repeats)
+    let mut out = Vec::new();
+    with_ui(|u| u.tick(&mut out));
+    send(out, None);
     // the machine's latest LCD, LEDs and pads into the panel's state
     let published = EMU.lock().unwrap().as_ref().map(|e| e.shared.clone());
     let mut ui = UI.lock().unwrap();
