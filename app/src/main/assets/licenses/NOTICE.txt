@@ -1,0 +1,13 @@
+FM1-RM — FM-1 / SMK-37 emulator for Android
+
+The emulator is fm1-emu by Joakim Eriksson and its contributors
+(https://github.com/joakimeriksson/fm1-emu), MIT License: see fm1-emu-MIT.txt.
+FM1-RM uses its emulator crates (fm1-core, fm1-soc, fm1-isa) unchanged and its front-panel
+drawing code (panel.rs, panel_smk.rs).
+
+Bundled firmware: M-VAVE FM-1 firmware V15 (FM-1_015.fwsc), the recovery image M-VAVE
+distributes under the Apache License, Version 2.0 in its FM1 Open SDK
+(https://github.com/m-vave/fm1_open, sdk/firmware/FM-1_015.fwsc), unmodified: see Apache-2.0.txt.
+
+Every other firmware is downloaded by the user from its author's own site, or opened from a
+file; each keeps its own license. FM1-RM is not affiliated with M-VAVE.

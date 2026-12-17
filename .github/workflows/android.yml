@@ -1,55 +1,52 @@
-name: Build Android APK
+name: Android APK
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - name: Verify Android SDK
+
+      - name: Android NDK
+        run: echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - name: Rust for Android
         run: |
-          echo "SDK: $ANDROID_HOME"
-          if [ ! -d "$ANDROID_HOME/platforms/android-35" ] || [ ! -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
-            sdkmanager "platforms;android-35" "build-tools;35.0.0"
-          fi
-      - name: Set up Node
-        uses: actions/setup-node@v4
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked
+
+      - uses: Swatinem/rust-cache@v2
         with:
-          node-version: '22'
-      - name: Build bundled emulator
+          workspaces: native
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Tests (emulator front end, on the host)
+        working-directory: native
+        run: cargo test --release --lib
+
+      - name: Build APK
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Name the APK
         run: |
-          rustup target add wasm32-unknown-unknown
-          git clone --depth 1 --branch v0.6.0 https://github.com/joakimeriksson/fm1-emu.git "$RUNNER_TEMP/fm1-emu"
-          bash "$RUNNER_TEMP/fm1-emu/web/build.sh" "$GITHUB_WORKSPACE/app/src/main/assets/fm1"
-          cp "$RUNNER_TEMP/fm1-emu/LICENSE" app/src/main/assets/fm1/LICENSE.txt
-          git clone --no-checkout --filter=blob:none https://github.com/m-vave/fm1_open.git "$RUNNER_TEMP/fm1-open"
-          git -C "$RUNNER_TEMP/fm1-open" checkout 4c7496daac04a95ff10d1afdcc8f9ead2dbabc41 -- sdk/firmware/FM-1_015.fwsc THIRD_PARTY.md
-          cp "$RUNNER_TEMP/fm1-open/sdk/firmware/FM-1_015.fwsc" app/src/main/assets/fm1/
-          echo "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a  app/src/main/assets/fm1/FM-1_015.fwsc" | sha256sum -c -
-          cp "$RUNNER_TEMP/fm1-open/THIRD_PARTY.md" app/src/main/assets/fm1/M-VAVE-NOTICES.md
-          python3 tools/prepare_offline.py app/src/main/assets/fm1
-          test -s app/src/main/assets/fm1/fm1_web.wasm
-      - name: Build installable debug APK
-        run: gradle --no-daemon assembleDebug
-      - name: Prepare APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk FM1-RM-v0.2.2.apk
-      - name: Upload Galaxy S25 installable APK
-        uses: actions/upload-artifact@v4
+          v=$(sed -n 's/.*"outputFile" *: *"\([^"]*\)".*/\1/p' app/build/outputs/apk/release/output-metadata.json)
+          cp "app/build/outputs/apk/release/$v" "FM1-RM-b${GITHUB_RUN_NUMBER}.apk"
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: FM1-RM-v0.2.2
-          path: FM1-RM-v0.2.2.apk
+          name: FM1-RM-b${{ github.run_number }}
+          path: FM1-RM-b${{ github.run_number }}.apk
           if-no-files-found: error

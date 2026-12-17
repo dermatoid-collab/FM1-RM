@@ -1,0 +1,22 @@
+[package]
+name = "fm1droid"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Android front end for Joakim Eriksson's FM-1 / SMK-37 emulator (fm1-emu)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The emulator itself, unchanged: fm1-emu v0.6.0 (MIT), pinned to its commit.
+fm1-core = { git = "https://github.com/joakimeriksson/fm1-emu", rev = "59842cab93571ad73a763165e5e730c0c946f928" }
+fm1-soc = { git = "https://github.com/joakimeriksson/fm1-emu", rev = "59842cab93571ad73a763165e5e730c0c946f928" }
+jni = "0.21"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = false

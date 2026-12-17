@@ -1,0 +1,286 @@
+//! fm1droid: Joakim Eriksson's FM-1 / SMK-37 emulator (fm1-emu, MIT) on Android.
+//!
+//! The emulator crates are used unchanged; this crate adds the Android side: a JNI interface
+//! for the Kotlin app (`it.fm1rm.Native`), AAudio output, the emulation thread and its pacing,
+//! and the panel's touch input. The panel drawing is fm1-emu's own (`upstream/`).
+
+#[path = "upstream/panel.rs"]
+#[allow(dead_code)]
+mod panel;
+#[path = "upstream/panel_smk.rs"]
+#[allow(dead_code)]
+mod panel_smk;
+
+pub mod audio;
+pub mod emu;
+pub mod ring;
+pub mod ui;
+
+use emu::{BootOptions, Cmd, Emu};
+use fm1_soc::{Action, Board};
+use jni::objects::{JByteArray, JClass, JObject};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jstring, JNI_FALSE, JNI_TRUE};
+use jni::JNIEnv;
+use std::sync::Mutex;
+use ui::Ui;
+
+static EMU: Mutex<Option<Emu>> = Mutex::new(None);
+static UI: Mutex<Option<Ui>> = Mutex::new(None);
+
+fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut g = UI.lock().unwrap();
+    f(g.get_or_insert_with(Ui::new))
+}
+
+fn send(actions: Vec<Action>, velocity: Option<u32>) {
+    if actions.is_empty() && velocity.is_none() {
+        return;
+    }
+    if let Some(e) = EMU.lock().unwrap().as_ref() {
+        let mut q = e.shared.cmds.lock().unwrap();
+        // (the velocity before the key it is for)
+        if let Some(us) = velocity {
+            q.push(Cmd::Velocity(us));
+        }
+        q.extend(actions.into_iter().map(Cmd::Act));
+    }
+}
+
+fn jstr(env: &mut JNIEnv, s: &str) -> jstring {
+    env.new_string(s).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+fn jbytes(env: &mut JNIEnv, b: &[u8]) -> jbyteArray {
+    env.byte_array_from_slice(b).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Boot a package. Returns null, or why it failed. The previous machine is stopped first; its
+/// save records are lost here (call `stop` before to keep them).
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_boot<'l>(
+    mut env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    pkg: JByteArray<'l>,
+    saved: JByteArray<'l>,
+    mhz: jint,
+    flash_part: jint,
+    jit: jboolean,
+) -> jstring {
+    let Ok(pkg) = env.convert_byte_array(&pkg) else { return jstr(&mut env, "cannot read the package") };
+    let saved = if saved.is_null() { None } else { env.convert_byte_array(&saved).ok() };
+    let mut g = EMU.lock().unwrap();
+    if let Some(old) = g.take() {
+        drop(old);
+    }
+    let o = BootOptions { mhz: mhz.clamp(10, 480) as u32, flash_part: flash_part as u32, jit: jit != 0 };
+    match Emu::boot(&pkg, saved.as_deref(), &o) {
+        Ok(e) => {
+            let board = (e.board == Board::Smk37) as u32;
+            let pot = with_ui(|u| {
+                u.set_board(board);
+                u.pot()
+            });
+            // (the MASTER pot as the panel shows it)
+            if board == 0 {
+                e.send(Action::Adc { ch: 4, value: pot });
+            }
+            *g = Some(e);
+            std::ptr::null_mut()
+        }
+        Err(why) => jstr(&mut env, &why),
+    }
+}
+
+/// Stop the machine. Returns its save records (empty when the flash is as booted), or null
+/// when none was running.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_stop<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jbyteArray {
+    let e = EMU.lock().unwrap().take();
+    with_ui(|u| {
+        let mut v = Vec::new();
+        u.release_all(&mut v);
+    });
+    match e {
+        Some(e) => {
+            let rec = e.stop();
+            jbytes(&mut env, &rec)
+        }
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// The flash's save records when they changed since the last call (checked every 2 s by the
+/// machine), else null.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_takeSave<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jbyteArray {
+    let save = EMU.lock().unwrap().as_ref().and_then(|e| e.shared.out.lock().unwrap().save.take());
+    match save {
+        Some(s) => jbytes(&mut env, &s),
+        None => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_running<'l>(_env: JNIEnv<'l>, _c: JClass<'l>) -> jboolean {
+    if EMU.lock().unwrap().is_some() { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_board<'l>(_env: JNIEnv<'l>, _c: JClass<'l>) -> jint {
+    with_ui(|u| u.board as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_panelWidth<'l>(_env: JNIEnv<'l>, _c: JClass<'l>) -> jint {
+    with_ui(|u| u.width() as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_panelHeight<'l>(_env: JNIEnv<'l>, _c: JClass<'l>) -> jint {
+    with_ui(|u| u.height() as jint)
+}
+
+#[cfg(target_os = "android")]
+#[repr(C)]
+#[derive(Default)]
+struct BitmapInfo {
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: i32,
+    flags: u32,
+}
+
+#[cfg(target_os = "android")]
+#[link(name = "jnigraphics")]
+extern "C" {
+    fn AndroidBitmap_getInfo(env: *mut jni::sys::JNIEnv, bitmap: jni::sys::jobject, info: *mut BitmapInfo) -> i32;
+    fn AndroidBitmap_lockPixels(env: *mut jni::sys::JNIEnv, bitmap: jni::sys::jobject, addr: *mut *mut std::ffi::c_void) -> i32;
+    fn AndroidBitmap_unlockPixels(env: *mut jni::sys::JNIEnv, bitmap: jni::sys::jobject) -> i32;
+}
+
+/// Draw the panel into `bitmap` (ARGB_8888, panelWidth x panelHeight) if anything changed.
+/// Returns true when it drew.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_draw<'l>(env: JNIEnv<'l>, _c: JClass<'l>, bitmap: JObject<'l>) -> jboolean {
+    // the machine's latest LCD, LEDs and pads into the panel's state
+    let published = EMU.lock().unwrap().as_ref().map(|e| e.shared.clone());
+    let mut ui = UI.lock().unwrap();
+    let u = ui.get_or_insert_with(Ui::new);
+    if let Some(s) = published {
+        let o = s.out.lock().unwrap();
+        if o.lcd_rev != u.lcd_rev {
+            u.lcd_rev = o.lcd_rev;
+            u.lcd.copy_from_slice(&o.lcd);
+            u.touch_dirty();
+        }
+        if o.leds != u.leds || o.pads != u.pads {
+            u.leds = o.leds;
+            u.pads = o.pads;
+            u.touch_dirty();
+        }
+    }
+    #[cfg(target_os = "android")]
+    unsafe {
+        let (w, h) = (u.width(), u.height());
+        let raw = env.get_raw();
+        // (the bitmap must be the panel's size: after a boot that changed the board, the view
+        // makes a new one; until then nothing is drawn)
+        let mut info = BitmapInfo::default();
+        if AndroidBitmap_getInfo(raw, bitmap.as_raw(), &mut info) != 0
+            || info.width as usize != w
+            || info.height as usize != h
+            || info.stride as usize != w * 4
+            || info.format != 1
+        {
+            u.touch_dirty();
+            return JNI_FALSE;
+        }
+        let n = w * h;
+        let mut p = std::ptr::null_mut();
+        if AndroidBitmap_lockPixels(raw, bitmap.as_raw(), &mut p) != 0 || p.is_null() {
+            return JNI_FALSE;
+        }
+        let dst = std::slice::from_raw_parts_mut(p as *mut u32, n);
+        let drew = u.draw(dst);
+        AndroidBitmap_unlockPixels(raw, bitmap.as_raw());
+        if drew { JNI_TRUE } else { JNI_FALSE }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (env, bitmap);
+        JNI_FALSE
+    }
+}
+
+/// A touch at panel coordinates: action 0 down, 1 move, 2 up / cancel.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_touch<'l>(
+    _env: JNIEnv<'l>,
+    _c: JClass<'l>,
+    action: jint,
+    pointer: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    let mut out = Vec::new();
+    let mut vel = None;
+    with_ui(|u| match action {
+        0 => u.down(pointer, x, y, &mut out, &mut vel),
+        1 => u.moved(pointer, x, y, &mut out, &mut vel),
+        _ => u.up(pointer, &mut out),
+    });
+    send(out, vel);
+}
+
+/// Bytes into the MIDI IN jack.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_midi<'l>(env: JNIEnv<'l>, _c: JClass<'l>, data: JByteArray<'l>, off: jint, len: jint) {
+    let Ok(all) = env.convert_byte_array(&data) else { return };
+    let (off, len) = (off.max(0) as usize, len.max(0) as usize);
+    let Some(bytes) = all.get(off..(off + len).min(all.len())) else { return };
+    send(bytes.iter().map(|&b| Action::Midi { b }).collect(), None);
+}
+
+/// The status line (speed, clock, buffer), and why the machine halted if it has.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_status<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jstring {
+    let s = EMU.lock().unwrap().as_ref().map(|e| {
+        let o = e.shared.out.lock().unwrap();
+        match &o.halted {
+            Some(h) => format!("HALTED: {h}"),
+            None => o.status.clone(),
+        }
+    });
+    jstr(&mut env, &s.unwrap_or_default())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_setTheme<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, id: jint) {
+    with_ui(|u| u.set_theme(id.max(0) as usize));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_themeCount<'l>(_env: JNIEnv<'l>, _c: JClass<'l>) -> jint {
+    panel::THEMES.len() as jint
+}
+
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_themeName<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>, id: jint) -> jstring {
+    let id = (id.max(0) as usize).min(panel::THEMES.len() - 1);
+    jstr(&mut env, panel::THEMES[id].1)
+}
+
+/// The app's output volume, 0..1000 (on top of the firmware's own MASTER).
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_setGain<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, milli: jint) {
+    if let Some(e) = EMU.lock().unwrap().as_ref() {
+        e.shared.audio.gain.store(milli.clamp(0, 2000) as u32, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The emulator's version, for the about box.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_version<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jstring {
+    jstr(&mut env, concat!("fm1droid ", env!("CARGO_PKG_VERSION"), " · fm1-emu 0.6.0"))
+}

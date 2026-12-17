@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- the body -->
+    <path android:fillColor="#5E6166" android:pathData="M24,34h60a6,6 0,0 1,6 6v28a6,6 0,0 1,-6 6h-60a6,6 0,0 1,-6 -6v-28a6,6 0,0 1,6 -6z"/>
+    <!-- the screen -->
+    <path android:fillColor="#0A0A0C" android:pathData="M44,38h20v18h-20z"/>
+    <path android:fillColor="#F2A33A" android:pathData="M46,48l3,-4l3,6l3,-6l3,6l3,-4v2l-3,4l-3,-6l-3,6l-3,-6l-3,4z"/>
+    <!-- knobs -->
+    <path android:fillColor="#2B2C2F" android:pathData="M28,44m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0"/>
+    <path android:fillColor="#2B2C2F" android:pathData="M37,44m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0"/>
+    <path android:fillColor="#2B2C2F" android:pathData="M72,42m-3.5,0a3.5,3.5 0,1 1,7 0a3.5,3.5 0,1 1,-7 0"/>
+    <path android:fillColor="#2B2C2F" android:pathData="M81,42m-3.5,0a3.5,3.5 0,1 1,7 0a3.5,3.5 0,1 1,-7 0"/>
+    <!-- keys -->
+    <path android:fillColor="#5A4A50" android:pathData="M24,62h60v8h-60z"/>
+    <path android:fillColor="#F2A33A" android:pathData="M46,62h5v8h-5z"/>
+</vector>

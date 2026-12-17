@@ -1,0 +1,285 @@
+//! The running machine: fm1-emu's `Machine` on a thread of its own, with the native JIT.
+//!
+//! Pacing: while the firmware makes sound, the audio device's clock paces the emulation (it
+//! runs until the ring holds `target` frames, then sleeps); while it is silent (booting, or a
+//! firmware that stops its audio DMA) the wall clock does. The UI thread reads what the thread
+//! publishes (LCD, LEDs, pads, status) and sends input through a queue.
+
+use crate::audio::{self, Output};
+use fm1_soc::{machine, Action, Board};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// What the UI sees of the machine.
+pub struct Published {
+    pub lcd: Vec<u16>,
+    pub lcd_rev: u32,
+    pub leds: [f32; 41],
+    pub pads: [u32; 16],
+    pub status: String,
+    pub halted: Option<String>,
+    /// changed flash sectors as save records, when the flash changed since the last take
+    pub save: Option<Vec<u8>>,
+}
+
+/// Input for the machine, applied in order.
+pub enum Cmd {
+    Act(Action),
+    /// SMK-37: the next keys' velocity (µs between a key's two contacts)
+    Velocity(u32),
+}
+
+pub struct Shared {
+    pub cmds: Mutex<Vec<Cmd>>,
+    pub out: Mutex<Published>,
+    pub running: AtomicBool,
+    pub audio: Arc<audio::Shared>,
+}
+
+pub struct Emu {
+    pub shared: Arc<Shared>,
+    pub board: Board,
+    thread: Option<JoinHandle<Vec<u8>>>,
+}
+
+pub struct BootOptions {
+    pub mhz: u32,
+    pub flash_part: u32,
+    pub jit: bool,
+}
+
+/// Save records: each changed sector as its little-endian flash offset and its 4 KiB (the
+/// format of the emulator's web page, so saves move between the two).
+pub fn records(m: &machine::Machine) -> Vec<u8> {
+    let mut v = Vec::new();
+    for (at, data) in m.changed_sectors() {
+        v.extend_from_slice(&at.to_le_bytes());
+        v.extend_from_slice(&data);
+    }
+    v
+}
+
+pub fn parse_records(bytes: &[u8]) -> Result<Vec<(u32, &[u8])>, String> {
+    const RECORD: usize = 4096 + 4;
+    if bytes.len() % RECORD != 0 {
+        return Err("not a flash save".into());
+    }
+    Ok(bytes.chunks_exact(RECORD).map(|r| (u32::from_le_bytes(r[..4].try_into().unwrap()), &r[4..])).collect())
+}
+
+impl Emu {
+    /// Boot a firmware package (.fwsc) with its saved flash sectors over it, and start running.
+    pub fn boot(pkg: &[u8], saved: Option<&[u8]>, o: &BootOptions) -> Result<Emu, String> {
+        let opts = machine::Options {
+            mhz: o.mhz as u64,
+            jit: o.jit,
+            flash_part: if o.flash_part == 1 { fm1_soc::FlashPart::Uc25hq80 } else { fm1_soc::FlashPart::P25q80 },
+            // as the web page and the plugin boot, so their saves and ours are the same
+            sfc: false,
+            ..Default::default()
+        };
+        let mut m = machine::Machine::from_package(pkg, None, &opts)?;
+        if let Some(bytes) = saved.filter(|b| !b.is_empty()) {
+            // a save that does not fit this firmware is left out, not fatal
+            if let Ok(sectors) = parse_records(bytes) {
+                let _ = m.restore_sectors(&sectors);
+            }
+        }
+        let board = m.soc.board;
+        let shared = Arc::new(Shared {
+            cmds: Mutex::new(Vec::new()),
+            out: Mutex::new(Published {
+                lcd: vec![0; 240 * 240],
+                lcd_rev: 0,
+                leds: [0.0; 41],
+                pads: [0; 16],
+                status: String::new(),
+                halted: None,
+                save: None,
+            }),
+            running: AtomicBool::new(true),
+            audio: Arc::new(audio::Shared::new(16384)),
+        });
+        let s = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("fm1-emu".into())
+            .stack_size(8 << 20)
+            .spawn(move || run(m, s))
+            .map_err(|e| e.to_string())?;
+        Ok(Emu { shared, board, thread: Some(thread) })
+    }
+
+    pub fn send(&self, a: Action) {
+        self.shared.cmds.lock().unwrap().push(Cmd::Act(a));
+    }
+
+    /// Stop the machine; returns its save records (the flash as it ended).
+    pub fn stop(mut self) -> Vec<u8> {
+        self.shared.running.store(false, Ordering::Release);
+        self.thread.take().and_then(|t| t.join().ok()).unwrap_or_default()
+    }
+}
+
+impl Drop for Emu {
+    fn drop(&mut self) {
+        self.shared.running.store(false, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn raise_priority() {
+    // (THREAD_PRIORITY_URGENT_AUDIO; an app may take it for its own threads)
+    unsafe {
+        let tid = libc::gettid();
+        libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, -19);
+    }
+}
+
+/// How far the emulation may run ahead of the wall clock while it is silent (ms).
+const WALL_LEAD_MS: f64 = 8.0;
+/// A run chunk: cpu0 instructions (as the web page's).
+const CHUNK: u32 = 20_000;
+
+fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
+    raise_priority();
+    let audio = s.audio.clone();
+    let mut out = Output::open(audio.clone()).ok();
+    let hz = m.soc.periph.hz as f64;
+    let emu_ms = |m: &machine::Machine| m.soc.periph.cycles as f64 * 1000.0 / hz;
+
+    // the ring's fill target: a little more than the device's buffer, raised on underruns
+    let mut target: usize = 1024;
+    let mut seen_underruns = 0u64;
+    let started = Instant::now();
+    // the wall clock's offset to the emulated one (re-anchored whenever audio paces)
+    let mut anchor = 0.0f64;
+    let mut last_sound_ms = f64::NEG_INFINITY;
+    let mut last_pub = Instant::now();
+    let mut last_save_check = Instant::now();
+    let mut saved_rev = m.soc.flash.revision;
+    let (mut speed_ms, mut speed_t) = (0.0f64, Instant::now());
+    let mut speed = 0.0f64;
+    // wall time spent running the machine (the rest is sleep): how much of a core it needs
+    let (mut busy, mut load) = (Duration::ZERO, 0.0f64);
+    let mut lcd_rev = u32::MAX;
+
+    while s.running.load(Ordering::Acquire) {
+        if let Ok(mut q) = s.cmds.try_lock() {
+            for c in q.drain(..) {
+                match c {
+                    Cmd::Act(a) => m.soc.periph.apply(&a),
+                    Cmd::Velocity(us) => m.soc.periph.smk_vel_us = us,
+                }
+            }
+        }
+        if audio.dead.swap(false, Ordering::AcqRel) {
+            drop(out.take());
+            out = Output::open(audio.clone()).ok();
+        }
+        let u = audio.underruns.load(Ordering::Relaxed);
+        if u != seen_underruns {
+            seen_underruns = u;
+            target = (target + 256).min(6144);
+            if let Some(o) = &out {
+                o.grow(4);
+            }
+        }
+
+        let now_ms = emu_ms(&m);
+        let wall = started.elapsed().as_secs_f64() * 1000.0;
+        let sounding = now_ms - last_sound_ms < 50.0;
+        let run_now = if m.halted().is_some() {
+            false
+        } else if sounding && out.is_some() {
+            anchor = wall - now_ms;
+            audio.ring.len() < target
+        } else {
+            // silent: by the wall clock; never more than 150 ms behind it (a slow stretch is
+            // not made up for later with a sprint)
+            let behind = (wall - anchor) - now_ms;
+            if behind > 150.0 {
+                anchor += behind - 150.0;
+            }
+            now_ms < wall - anchor + WALL_LEAD_MS
+        };
+
+        if run_now {
+            let t_run = Instant::now();
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run(CHUNK)));
+            if let Err(p) = ran {
+                let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()));
+                m.halt(format!("emulator panic: {}", why.unwrap_or_default()));
+            }
+            let a = std::mem::take(&mut m.soc.periph.audio);
+            if !a.is_empty() {
+                last_sound_ms = emu_ms(&m);
+                audio.started.store(true, Ordering::Relaxed);
+                for f in a.chunks_exact(2) {
+                    audio.ring.push(f[0], f[1]);
+                }
+            }
+            // (give the buffer back: it keeps its capacity)
+            let mut a = a;
+            a.clear();
+            m.soc.periph.audio = a;
+            busy += t_run.elapsed();
+        } else {
+            std::thread::sleep(Duration::from_micros(700));
+        }
+
+        if last_pub.elapsed() >= Duration::from_millis(8) {
+            last_pub = Instant::now();
+            let leds = if m.soc.board == Board::Smk37 {
+                let mut l = [0.0; 41];
+                l[..fm1_soc::smk::NLED].copy_from_slice(&m.soc.periph.smk.led_take());
+                l
+            } else {
+                m.soc.periph.led_shown()
+            };
+            let t = speed_t.elapsed().as_secs_f64();
+            if t >= 1.0 {
+                let e = emu_ms(&m);
+                speed = (e - speed_ms) / 1000.0 / t;
+                speed_ms = e;
+                load = busy.as_secs_f64() / t;
+                busy = Duration::ZERO;
+                speed_t = Instant::now();
+            }
+            let mut save = None;
+            if last_save_check.elapsed() >= Duration::from_secs(2) {
+                last_save_check = Instant::now();
+                if m.soc.flash.revision != saved_rev && !m.soc.flash.busy() {
+                    saved_rev = m.soc.flash.revision;
+                    save = Some(records(&m));
+                }
+            }
+            let mut o = s.out.lock().unwrap();
+            if m.soc.lcd.revision != lcd_rev {
+                lcd_rev = m.soc.lcd.revision;
+                o.lcd.copy_from_slice(&m.soc.lcd.fb[..240 * 240]);
+                o.lcd_rev = lcd_rev;
+            }
+            o.leds = leds;
+            o.pads = m.soc.periph.smk.pads;
+            o.halted = m.halted().map(|h| h.to_string());
+            o.status = format!(
+                "{:.2}x · CPU {:.0}% · {} MHz · buffer {:.0} ms · {} underruns{}",
+                speed,
+                load * 100.0,
+                (hz / 1e6) as u32,
+                (target as f64 + out.as_ref().map_or(0, |o| o.buffer_frames()) as f64) / 44.1,
+                seen_underruns,
+                if out.is_none() { " · NO AUDIO" } else { "" }
+            );
+            if save.is_some() {
+                o.save = save;
+            }
+        }
+    }
+    drop(out);
+    records(&m)
+}

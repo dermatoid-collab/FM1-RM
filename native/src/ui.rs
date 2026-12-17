@@ -1,0 +1,333 @@
+//! The front panel on the phone: fm1-emu's own panel drawing (FM-1 and SMK-37) and its touch
+//! handling, ported from the web page's pointer code: every finger on its own, keys held while
+//! touched (sliding across keys plays a glissando), knobs turned by dragging up / down, MASTER
+//! as a pot, the SMK-37's pads, faders and wheels.
+
+use crate::{panel, panel_smk};
+use fm1_soc::smk::{ANALOG_MOD, ANALOG_PITCH, MOD_REST, PITCH_REST};
+use fm1_soc::Action;
+use std::collections::HashMap;
+
+const NKEY: i32 = 37;
+/// Panel pixels of drag per encoder click (the page's 12, a little finer for a finger).
+const DRAG_PER_CLICK: f32 = 10.0;
+
+#[derive(Clone, Copy)]
+struct Ptr {
+    grab: i32,
+    last_y: f32,
+    acc: f32,
+    held: i32,
+}
+
+pub struct Ui {
+    pub board: u32,
+    theme: usize,
+    base: Vec<u32>,
+    buf: Vec<u32>,
+    pub lcd: Vec<u16>,
+    pub lcd_rev: u32,
+    pub leds: [f32; 41],
+    pub pads: [u32; 16],
+    holds: [u8; 64],
+    down: [bool; 64],
+    enc_clicks: [i32; 8],
+    turning: [u32; 9],
+    pot: u16,
+    analog: [u16; 23],
+    pointers: HashMap<i32, Ptr>,
+    /// something changed since the last draw
+    dirty: bool,
+}
+
+impl Ui {
+    pub fn new() -> Ui {
+        let mut u = Ui {
+            board: 0,
+            theme: 0,
+            base: Vec::new(),
+            buf: Vec::new(),
+            lcd: vec![0; 240 * 240],
+            lcd_rev: u32::MAX,
+            leds: [0.0; 41],
+            pads: [0; 16],
+            holds: [0; 64],
+            down: [false; 64],
+            enc_clicks: [0; 8],
+            turning: [0; 9],
+            pot: 900,
+            analog: [0; 23],
+            pointers: HashMap::new(),
+            dirty: true,
+        };
+        u.set_board(0);
+        u
+    }
+
+    pub fn set_board(&mut self, b: u32) {
+        self.board = b;
+        self.base = Vec::new();
+        self.holds = [0; 64];
+        self.down = [false; 64];
+        self.pointers.clear();
+        self.analog = [0; 23];
+        self.analog[ANALOG_PITCH as usize] = PITCH_REST;
+        self.analog[ANALOG_MOD as usize] = MOD_REST;
+        self.dirty = true;
+    }
+
+    pub fn set_theme(&mut self, id: usize) {
+        let id = id.min(panel::THEMES.len() - 1);
+        if id != self.theme {
+            self.theme = id;
+            self.base = Vec::new();
+            self.dirty = true;
+        }
+    }
+
+    pub fn pot(&self) -> u16 {
+        self.pot
+    }
+
+    pub fn width(&self) -> usize {
+        if self.board == 1 { panel_smk::W } else { panel::W }
+    }
+
+    pub fn height(&self) -> usize {
+        if self.board == 1 { panel_smk::H } else { panel::H }
+    }
+
+    pub fn touch_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Draw the panel into `dst` (width x height pixels, RGBA bytes as an Android ARGB_8888
+    /// bitmap holds them). False: nothing changed, `dst` untouched.
+    pub fn draw(&mut self, dst: &mut [u32]) -> bool {
+        let glowing = self.turning.iter().any(|&t| t > 0);
+        if !self.dirty && !glowing {
+            return false;
+        }
+        self.dirty = false;
+        let smk = self.board == 1;
+        let theme = &panel::THEMES[self.theme].2;
+        if self.base.is_empty() {
+            self.base = if smk { panel_smk::base() } else { panel::base(theme) };
+            self.buf = vec![0; self.base.len()];
+        }
+        if smk {
+            let a = &self.analog;
+            let st = panel_smk::State {
+                lcd: &self.lcd,
+                enc_clicks: &self.enc_clicks,
+                turning: &std::array::from_fn(|i| self.turning[i]),
+                down: &self.down,
+                leds: &std::array::from_fn(|k| self.leds[k]),
+                pads: &self.pads,
+                pad_force: &std::array::from_fn(|p| a[p]),
+                faders: &std::array::from_fn(|f| a[16 + f]),
+                pitch: a[ANALOG_PITCH as usize],
+                modw: a[ANALOG_MOD as usize],
+            };
+            panel_smk::draw(&mut self.buf, &self.base, &st);
+        } else {
+            let st = panel::State {
+                lcd: &self.lcd,
+                enc_clicks: &std::array::from_fn(|i| self.enc_clicks[i]),
+                pot: self.pot,
+                down: &std::array::from_fn(|i| self.down[i]),
+                leds: &self.leds,
+                turning: &std::array::from_fn(|i| self.turning[i]),
+            };
+            panel::draw(&mut self.buf, &self.base, &st, theme);
+        }
+        for t in self.turning.iter_mut() {
+            *t = t.saturating_sub(1);
+        }
+        let n = dst.len().min(self.buf.len());
+        for (d, &p) in dst[..n].iter_mut().zip(&self.buf[..n]) {
+            // 0x00RRGGBB -> bytes R, G, B, A (little-endian u32 0xAABBGGRR)
+            *d = 0xff00_0000 | (p & 0x00ff00) | ((p >> 16) & 0xff) | ((p & 0xff) << 16);
+        }
+        true
+    }
+
+    // ------------------------------------------------------------------ input
+
+    fn hit(&self, x: f32, y: f32) -> (i32, f32) {
+        if self.board == 1 {
+            return match panel_smk::hit(x, y) {
+                Some(panel_smk::Ctl::Enc(i)) => (i as i32, 0.0),
+                Some(panel_smk::Ctl::Btn(id)) => (100 + id as i32, 0.0),
+                Some(panel_smk::Ctl::Key(id, f)) => (100 + id as i32, f),
+                Some(panel_smk::Ctl::Pad(p)) => (200 + p as i32, 0.0),
+                Some(panel_smk::Ctl::Fader(f)) => (300 + f as i32, 0.0),
+                Some(panel_smk::Ctl::Pitch) => (400, 0.0),
+                Some(panel_smk::Ctl::Mod) => (401, 0.0),
+                None => (-1, 0.0),
+            };
+        }
+        match panel::hit(x, y) {
+            Some(panel::Ctl::Enc(i)) => (i as i32, 0.0),
+            Some(panel::Ctl::Pot) => (7, 0.0),
+            Some(panel::Ctl::Btn(id)) | Some(panel::Ctl::Key(id)) => (100 + id as i32, 0.0),
+            None => (-1, 0.0),
+        }
+    }
+
+    fn enc_id(&self, i: i32) -> u8 {
+        if self.board == 1 {
+            i as u8
+        } else {
+            panel::ENCS.get(i as usize).map_or(0, |e| e.1)
+        }
+    }
+
+    fn set_key(&mut self, id: i32, on: bool, out: &mut Vec<Action>) {
+        if self.down[id as usize] == on {
+            return;
+        }
+        self.down[id as usize] = on;
+        self.dirty = true;
+        out.push(Action::Key { id: id as u8, down: on });
+    }
+
+    fn press(&mut self, id: i32, out: &mut Vec<Action>) {
+        let h = &mut self.holds[id as usize];
+        *h += 1;
+        if *h == 1 {
+            self.set_key(id, true, out);
+        }
+    }
+
+    fn unpress(&mut self, id: i32, out: &mut Vec<Action>) {
+        let h = &mut self.holds[id as usize];
+        if *h > 0 {
+            *h -= 1;
+            if *h == 0 {
+                self.set_key(id, false, out);
+            }
+        }
+    }
+
+    fn turn(&mut self, i: i32, clicks: i32, out: &mut Vec<Action>) {
+        self.enc_clicks[i as usize] += clicks;
+        self.turning[i as usize] = 10;
+        self.dirty = true;
+        out.push(Action::Enc { enc: self.enc_id(i), clicks });
+    }
+
+    pub fn set_pot(&mut self, v: f32, out: &mut Vec<Action>) {
+        let v = v.round().clamp(0.0, 1023.0) as u16;
+        if v == self.pot {
+            return;
+        }
+        self.pot = v;
+        self.turning[7] = 10;
+        self.dirty = true;
+        out.push(Action::Adc { ch: 4, value: v });
+    }
+
+    fn set_analog(&mut self, i: usize, v: f32, out: &mut Vec<Action>) {
+        let v = v.round().clamp(0.0, 1023.0) as u16;
+        if self.analog[i] == v {
+            return;
+        }
+        self.analog[i] = v;
+        self.dirty = true;
+        out.push(Action::Adc { ch: i as u8, value: v });
+    }
+
+    /// SMK-37: the next keys' velocity from how far down the key was hit (0 soft .. 1 hard),
+    /// as the time between a key's two contacts (80 ms .. 2 ms).
+    fn velocity(&mut self, f: f32) -> u32 {
+        let f = f.clamp(0.0, 1.0) as f64;
+        (80000f64.ln() + (2000f64.ln() - 80000f64.ln()) * f).exp().round() as u32
+    }
+
+    fn slide(&mut self, grab: i32, y: f32, out: &mut Vec<Action>) {
+        if grab < 300 {
+            self.set_analog((grab - 200) as usize, 700.0, out);
+        } else if grab < 400 {
+            let v = panel_smk::fader_value((grab - 300) as usize, y) as f32;
+            self.set_analog((16 + grab - 300) as usize, v, out);
+        } else {
+            let pitch = grab == 400;
+            let v = panel_smk::wheel_value(pitch, y) as f32;
+            self.set_analog(if pitch { 20 } else { 21 }, v, out);
+        }
+    }
+
+    /// A finger down at panel coordinates. Returns the SMK-37 velocity to set first, if any.
+    pub fn down(&mut self, id: i32, x: f32, y: f32, out: &mut Vec<Action>, vel: &mut Option<u32>) {
+        let (grab, hy) = self.hit(x, y);
+        let mut p = Ptr { grab, last_y: y, acc: 0.0, held: -1 };
+        if (100..200).contains(&grab) {
+            p.held = grab - 100;
+            if self.board == 1 && p.held < NKEY {
+                *vel = Some(self.velocity(hy));
+            }
+            self.press(p.held, out);
+        } else if self.board == 1 && grab >= 200 {
+            self.slide(grab, y, out);
+        }
+        self.pointers.insert(id, p);
+    }
+
+    pub fn moved(&mut self, id: i32, x: f32, y: f32, out: &mut Vec<Action>, vel: &mut Option<u32>) {
+        let Some(mut p) = self.pointers.get(&id).copied() else { return };
+        if p.grab < 0 {
+            return;
+        }
+        let keys = if self.board == 1 { (0, NKEY) } else { (14, 41) };
+        if (100..200).contains(&p.grab) && p.held >= keys.0 && p.held < keys.1 {
+            let (h, hy) = self.hit(x, y);
+            if h >= 100 + keys.0 && h < 100 + keys.1 && h - 100 != p.held {
+                self.unpress(p.held, out);
+                p.held = h - 100;
+                if self.board == 1 {
+                    *vel = Some(self.velocity(hy));
+                }
+                self.press(p.held, out);
+            }
+        } else if self.board == 1 && p.grab >= 300 {
+            self.slide(p.grab, y, out);
+        } else if p.grab >= 0 && p.grab < if self.board == 1 { 8 } else { 7 } {
+            p.acc += p.last_y - y;
+            while p.acc >= DRAG_PER_CLICK {
+                p.acc -= DRAG_PER_CLICK;
+                self.turn(p.grab, 1, out);
+            }
+            while p.acc <= -DRAG_PER_CLICK {
+                p.acc += DRAG_PER_CLICK;
+                self.turn(p.grab, -1, out);
+            }
+        } else if self.board == 0 && p.grab == 7 {
+            let v = self.pot as f32 + (p.last_y - y) * 4.0;
+            self.set_pot(v, out);
+        }
+        p.last_y = y;
+        self.pointers.insert(id, p);
+    }
+
+    pub fn up(&mut self, id: i32, out: &mut Vec<Action>) {
+        let Some(p) = self.pointers.remove(&id) else { return };
+        if p.held >= 0 {
+            self.unpress(p.held, out);
+        }
+        if self.board == 1 && (200..216).contains(&p.grab) {
+            self.set_analog((p.grab - 200) as usize, 0.0, out);
+        }
+        if self.board == 1 && p.grab == 400 {
+            self.set_analog(ANALOG_PITCH as usize, PITCH_REST as f32, out);
+        }
+    }
+
+    /// Every finger lifted (the app went to the background).
+    pub fn release_all(&mut self, out: &mut Vec<Action>) {
+        let ids: Vec<i32> = self.pointers.keys().copied().collect();
+        for id in ids {
+            self.up(id, out);
+        }
+    }
+}
