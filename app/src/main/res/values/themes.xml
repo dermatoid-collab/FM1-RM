@@ -5,6 +5,11 @@
         <item name="android:statusBarColor">@color/room</item>
         <item name="android:navigationBarColor">@color/room</item>
     </style>
+    <style name="Theme.FM1RM.Library" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/room</item>
+        <item name="android:statusBarColor">@color/room</item>
+        <item name="android:navigationBarColor">@color/room</item>
+    </style>
     <color name="room">#18191B</color>
     <color name="icon_bg">#FFFFFF</color>
 </resources>

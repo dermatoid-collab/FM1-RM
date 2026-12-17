@@ -1,0 +1,416 @@
+package it.fm1rm
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.util.LruCache
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * The firmware library: the FM-1 and SMK-37 catalogs (fm1-emu's, from the FM-1 Firmware Hub,
+ * Eriksson's own list and genkigenki's SMK-37 ports), with each firmware's screen, and the
+ * packages already on the phone. Choosing one downloads it if needed, makes it the current
+ * firmware and goes back to the panel, which boots it.
+ */
+class LibraryActivity : Activity() {
+    private lateinit var store: Store
+    private lateinit var catalog: Catalog
+    private val main = Handler(Looper.getMainLooper())
+    private val net = Executors.newFixedThreadPool(3)
+    private val shots = Executors.newFixedThreadPool(4)
+    private val thumbs = LruCache<String, Bitmap>(400)
+    private val noShot = HashSet<String>()
+
+    private val entries = arrayOfNulls<List<Catalog.Entry>>(2)
+    private var tab = 0
+    private var query = ""
+    private lateinit var tabs: List<TextView>
+    private lateinit var info: TextView
+    private val adapter = RowAdapter()
+
+    /** A row: a library entry, or a package on the phone. */
+    private data class Row(val entry: Catalog.Entry?, val fw: Store.Firmware?)
+    private var rows: List<Row> = emptyList()
+
+    private val ink = Color.rgb(0xc9, 0xc6, 0xbd)
+    private val dim = Color.rgb(0x8a, 0x8c, 0x90)
+    private val amber = Color.rgb(0xf2, 0xa3, 0x3a)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        store = Store(this)
+        catalog = Catalog(this)
+        tab = store.libraryTab
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(0x18, 0x19, 0x1b))
+            setPadding(dp(12), dp(8), dp(12), 0)
+        }
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(button("←") { finish() })
+        tabs = listOf("FM-1", "SMK-37", "Sul telefono").mapIndexed { i, t ->
+            button(t) { select(i) }.also { bar.addView(it) }
+        }
+        val search = EditText(this).apply {
+            hint = "Cerca nome, autore, descrizione"
+            setHintTextColor(dim)
+            setTextColor(ink)
+            setSingleLine()
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    query = s?.toString().orEmpty()
+                    rebuild()
+                }
+            })
+        }
+        bar.addView(search, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+        bar.addView(button("⟳ Aggiorna") { refresh(tab, true) })
+        root.addView(bar)
+
+        info = TextView(this).apply {
+            setTextColor(dim)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        root.addView(info)
+
+        val list = ListView(this).apply {
+            adapter = this@LibraryActivity.adapter
+            divider = null
+            setOnItemClickListener { _, _, pos, _ -> open(rows[pos]) }
+        }
+        root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(root)
+
+        for (b in 0..1) entries[b] = catalog.cached(b).takeIf { it.isNotEmpty() }
+        select(tab)
+        // fresh catalogs each time the library opens (the cached ones until they arrive)
+        refresh(0, false)
+        refresh(1, false)
+    }
+
+    override fun onDestroy() {
+        net.shutdownNow()
+        shots.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun button(text: String, onClick: () -> Unit) = TextView(this).apply {
+        this.text = text
+        setTextColor(ink)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        gravity = Gravity.CENTER
+        setOnClickListener { onClick() }
+    }
+
+    private fun select(i: Int) {
+        tab = i
+        store.libraryTab = i
+        tabs.forEachIndexed { k, t ->
+            t.setTextColor(if (k == i) amber else ink)
+            t.setTypeface(null, if (k == i) Typeface.BOLD else Typeface.NORMAL)
+        }
+        rebuild()
+    }
+
+    private fun rebuild() {
+        rows = if (tab == 2) {
+            store.stock()
+            store.all().filter { q -> query.isBlank() || q.name.contains(query, true) }.map { Row(null, it) }
+        } else {
+            entries[tab].orEmpty().filter { it.matches(query) }.map { Row(it, store.forCatalog(it.key)) }
+        }
+        val all = if (tab == 2) store.all().size else entries[tab]?.size ?: 0
+        info.text = when {
+            tab == 2 -> "$all firmware sul telefono · le patch salvate restano anche se elimini un firmware"
+            entries[tab] == null -> "Scarico il catalogo…"
+            else -> {
+                val src = if (tab == 1) "porting SMK-37 di genkigenki" else "FM-1 Firmware Hub ed elenco di fm1-emu"
+                val shown = if (rows.size != all) "${rows.size} di $all" else "$all"
+                "$shown firmware · $src · tocca per scaricare e suonare"
+            }
+        }
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun refresh(board: Int, loud: Boolean) {
+        if (loud) info.text = "Aggiorno il catalogo…"
+        net.execute {
+            try {
+                val e = catalog.refresh(board)
+                main.post {
+                    entries[board] = e
+                    if (tab == board || tab == 2) rebuild()
+                    if (loud) toast("Catalogo aggiornato: ${e.size} firmware")
+                }
+            } catch (ex: Exception) {
+                main.post {
+                    if (entries[board] == null) info.text = "Catalogo non raggiungibile (${ex.message}). Controlla la connessione e premi Aggiorna."
+                    else if (loud) toast("Aggiornamento non riuscito: ${ex.message}")
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- choosing one
+
+    private fun open(row: Row) {
+        val e = row.entry
+        val fw = row.fw
+        if (e == null && fw != null) {
+            AlertDialog.Builder(this)
+                .setTitle(fw.name + if (fw.version.isNotEmpty()) " ${fw.version}" else "")
+                .setMessage(if (fw.board == 1) "SMK-37" else "Firmware sul telefono")
+                .setPositiveButton("Suona") { _, _ -> play(fw) }
+                .setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) }
+                .setNegativeButton("Chiudi", null)
+                .show()
+            return
+        }
+        e ?: return
+        val msg = buildString {
+            if (e.about.isNotEmpty()) append(e.about).append("\n\n")
+            append("Autore: ").append(e.author).append('\n')
+            if (e.license.isNotEmpty()) append("Licenza: ").append(e.license).append('\n')
+            when {
+                fw != null -> append("\nGià sul telefono.")
+                e.byo -> append("\nFirmware originale M-VAVE: lo scarico dal sito di M-VAVE, per uso sul tuo dispositivo.")
+                e.source == null -> append("\nQuesto firmware non ha un pacchetto scaricabile: si installa solo dalla pagina dell'autore.")
+                else -> append("\nViene scaricato dal sito dell'autore.")
+            }
+        }
+        val d = AlertDialog.Builder(this)
+            .setTitle(e.name + if (e.version.isNotEmpty()) " ${e.version}" else "")
+            .setMessage(msg)
+            .setNegativeButton("Chiudi", null)
+        val site = e.repo.ifEmpty { e.installer.orEmpty() }
+        when {
+            fw != null -> {
+                d.setPositiveButton("Suona") { _, _ -> play(fw) }
+                d.setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) }
+            }
+            e.source != null -> {
+                d.setPositiveButton(if (e.byo) "Scarica da M-VAVE" else "Scarica e suona") { _, _ -> download(e) }
+                if (site.isNotEmpty()) d.setNeutralButton("Pagina dell'autore") { _, _ -> browse(site) }
+            }
+            else -> {
+                val page = e.installer ?: site
+                if (page.isNotEmpty()) d.setPositiveButton("Pagina dell'autore") { _, _ -> browse(page) }
+            }
+        }
+        d.show()
+    }
+
+    private fun play(fw: Store.Firmware) {
+        store.current = fw
+        finish()
+    }
+
+    private fun confirmDelete(fw: Store.Firmware) {
+        AlertDialog.Builder(this)
+            .setMessage("Eliminare ${fw.name} dal telefono? Le patch salvate restano: se lo riscarichi le ritrovi.")
+            .setPositiveButton("Elimina") { _, _ ->
+                store.delete(fw)
+                rebuild()
+            }
+            .setNegativeButton("Annulla", null)
+            .show()
+    }
+
+    private fun download(e: Catalog.Entry) {
+        val url = e.source ?: return
+        val cancelled = AtomicBoolean(false)
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
+        val text = TextView(this).apply { setPadding(0, dp(8), 0, 0) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), 0)
+            addView(bar)
+            addView(text)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Scarico ${e.name}")
+            .setView(box)
+            .setNegativeButton("Annulla") { _, _ -> cancelled.set(true) }
+            .setCancelable(false)
+            .show()
+        net.execute {
+            try {
+                val bytes = Catalog.fetch(url, 16 shl 20, { n, total ->
+                    main.post {
+                        if (total > 0) {
+                            bar.isIndeterminate = false
+                            bar.max = total
+                            bar.progress = n
+                        }
+                        text.text = "${n / 1024} KB" + if (total > 0) " di ${total / 1024} KB" else ""
+                    }
+                }, { cancelled.get() })
+                val fw = store.add(bytes, e.name, e.version, e.key, e.board)
+                main.post {
+                    dlg.dismiss()
+                    play(fw)
+                }
+            } catch (ex: Exception) {
+                main.post {
+                    dlg.dismiss()
+                    if (!cancelled.get()) {
+                        AlertDialog.Builder(this)
+                            .setTitle("Download non riuscito")
+                            .setMessage("${e.name}: ${ex.message}\n\nIl file è sul sito dell'autore ($url): se il link è cambiato, puoi scaricarlo dal browser e aprirlo con \"Apri firmware da file\".")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun browse(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    // ---------------------------------------------------------------- the list
+
+    /** A firmware's screen: memory, then the disk cache, then the web. */
+    private fun loadShot(e: Catalog.Entry, into: ImageView) {
+        val k = e.key
+        into.tag = k
+        thumbs.get(k)?.let { into.setImageBitmap(it); return }
+        into.setImageDrawable(null)
+        if (k in noShot) return
+        shots.execute {
+            val file = File(cacheDir, "shots/${k.replace(':', '_')}.webp")
+            val bmp = try {
+                val bytes = if (file.exists()) file.readBytes() else Catalog.fetch(e.shot, 1 shl 20).also {
+                    file.parentFile?.mkdirs()
+                    file.writeBytes(it)
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } catch (_: Exception) {
+                null
+            }
+            main.post {
+                if (bmp == null) noShot.add(k) else thumbs.put(k, bmp)
+                if (into.tag == k && bmp != null) into.setImageBitmap(bmp)
+            }
+        }
+    }
+
+    private inner class RowAdapter : BaseAdapter() {
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val v = (convertView as? LinearLayout) ?: makeRow()
+            val img = v.getChildAt(0) as ImageView
+            val col = v.getChildAt(1) as LinearLayout
+            val title = col.getChildAt(0) as TextView
+            val sub = col.getChildAt(1) as TextView
+            val about = col.getChildAt(2) as TextView
+            val badge = v.getChildAt(2) as TextView
+            val r = rows[position]
+            val e = r.entry
+            if (e != null) {
+                title.text = e.name + if (e.version.isNotEmpty()) "  ${e.version}" else ""
+                sub.text = e.author + if (e.license.isNotEmpty()) " · ${e.license.substringBefore(" (")}" else ""
+                about.text = e.about
+                about.visibility = View.VISIBLE
+                badge.text = when {
+                    r.fw != null -> "✓ sul telefono"
+                    e.source == null -> "solo dal sito"
+                    else -> ""
+                }
+                loadShot(e, img)
+            } else {
+                val fw = r.fw!!
+                title.text = fw.name + if (fw.version.isNotEmpty()) "  ${fw.version}" else ""
+                sub.text = (if (fw.board == 1) "SMK-37" else "FM-1") + if (fw.catalog == null) " · da file" else ""
+                about.visibility = View.GONE
+                badge.text = if (store.current?.key == fw.key) "▶ in uso" else ""
+                val entry = fw.catalog?.let { c -> entries.flatMap { it.orEmpty() }.firstOrNull { it.key == c } }
+                if (entry != null) loadShot(entry, img) else {
+                    img.tag = null
+                    img.setImageDrawable(null)
+                }
+            }
+            return v
+        }
+
+        private fun makeRow(): LinearLayout {
+            val row = LinearLayout(this@LibraryActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+            }
+            val img = ImageView(this@LibraryActivity).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                background = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = dp(4).toFloat() }
+            }
+            row.addView(img, LinearLayout.LayoutParams(dp(72), dp(72)))
+            val col = LinearLayout(this@LibraryActivity).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(TextView(this@LibraryActivity).apply {
+                setTextColor(ink)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                setTypeface(null, Typeface.BOLD)
+                setSingleLine()
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            col.addView(TextView(this@LibraryActivity).apply {
+                setTextColor(dim)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setSingleLine()
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            col.addView(TextView(this@LibraryActivity).apply {
+                setTextColor(ink)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12); rightMargin = dp(8) })
+            row.addView(TextView(this@LibraryActivity).apply {
+                setTextColor(amber)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            })
+            return row
+        }
+    }
+}

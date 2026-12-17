@@ -6,3 +6,4 @@ local.properties
 /native/target/
 /app/src/main/jniLibs/
 /app/src/main/assets/firmware/
+.kotlin/

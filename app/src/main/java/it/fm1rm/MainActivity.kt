@@ -161,6 +161,7 @@ class MainActivity : Activity() {
     private fun showMenu(anchor: View) {
         val pm = PopupMenu(this, anchor)
         val m = pm.menu
+        m.add(0, 7, 0, "Libreria firmware (FM-1 e SMK-37)…")
         m.add(0, 1, 0, "Firmware M-VAVE V15 (incluso)")
         m.add(0, 2, 1, "Apri firmware da file (.fwsc)…")
         m.add(0, 3, 2, "Riavvia firmware")
@@ -183,6 +184,7 @@ class MainActivity : Activity() {
                     status.visibility = if (store.showStatus) View.VISIBLE else View.GONE
                 }
                 6 -> about()
+                7 -> startActivity(Intent(this, LibraryActivity::class.java))
                 in 100 until 100 + Native.themeCount() -> {
                     store.theme = item.itemId - 100
                     Native.setTheme(store.theme)

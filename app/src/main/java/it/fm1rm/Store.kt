@@ -1,17 +1,19 @@
 package it.fm1rm
 
 import android.content.Context
+import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
 /**
  * The firmware packages the app holds and their saves, in its private storage:
- * `packages/<key>.fwsc` (+ `<key>.name`) and `saves/<key>.flash`, where the key is the start of
- * the package's SHA-256. Each exact package keeps its own save, as on the emulator's web page,
- * and a save is the page's format (flash offset + 4 KiB sector records).
+ * `packages/<key>.fwsc` (+ `<key>.json`, what it is) and `saves/<key>.flash`, where the key is
+ * the start of the package's SHA-256. Each exact package keeps its own save, as on the
+ * emulator's web page, and a save is the page's format (flash offset + 4 KiB sector records).
  */
 class Store(private val context: Context) {
-    data class Firmware(val key: String, val name: String)
+    /** A package on the phone. [catalog]: its library entry ("fm1:<id>" / "smk37:<id>"), if any. */
+    data class Firmware(val key: String, val name: String, val version: String = "", val catalog: String? = null, val board: Int = 0)
 
     private val packages = File(context.filesDir, "packages").apply { mkdirs() }
     private val saves = File(context.filesDir, "saves").apply { mkdirs() }
@@ -21,27 +23,76 @@ class Store(private val context: Context) {
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
 
     /** Keep a package (from a file or a download) and return it. */
-    fun add(bytes: ByteArray, name: String): Firmware {
+    fun add(bytes: ByteArray, name: String, version: String = "", catalog: String? = null, board: Int = 0): Firmware {
         val key = keyOf(bytes)
         val f = File(packages, "$key.fwsc")
         if (!f.exists()) writeAtomic(f, bytes)
-        File(packages, "$key.name").writeText(name)
+        val fw = Firmware(key, name, version, catalog, board)
+        writeMeta(fw)
+        if (catalog != null) prefs.edit().putString("cat:$catalog", key).apply()
+        return fw
+    }
+
+    private fun writeMeta(fw: Firmware) {
+        val j = JSONObject()
+            .put("name", fw.name)
+            .put("version", fw.version)
+            .put("board", fw.board)
+        fw.catalog?.let { j.put("catalog", it) }
+        File(packages, "${fw.key}.json").writeText(j.toString())
+    }
+
+    /** What the package with [key] is, if the phone has it. */
+    fun get(key: String): Firmware? {
+        if (!File(packages, "$key.fwsc").exists()) return null
+        val meta = File(packages, "$key.json")
+        if (meta.exists()) {
+            val j = runCatching { JSONObject(meta.readText()) }.getOrNull()
+            if (j != null) {
+                return Firmware(key, j.optString("name", key), j.optString("version"),
+                    j.optString("catalog").ifEmpty { null }, j.optInt("board", 0))
+            }
+        }
+        val name = File(packages, "$key.name").takeIf { it.exists() }?.readText() ?: key
         return Firmware(key, name)
     }
 
-    /** M-VAVE's V15, carried in the app. */
+    /** Every package on the phone, by name. */
+    fun all(): List<Firmware> =
+        packages.listFiles { f -> f.name.endsWith(".fwsc") }.orEmpty()
+            .mapNotNull { get(it.name.removeSuffix(".fwsc")) }
+            .sortedBy { it.name.lowercase() }
+
+    /** The package downloaded for library entry [catalog], if the phone has it. */
+    fun forCatalog(catalog: String): Firmware? = prefs.getString("cat:$catalog", null)?.let { get(it) }
+
+    fun delete(fw: Firmware) {
+        File(packages, "${fw.key}.fwsc").delete()
+        File(packages, "${fw.key}.json").delete()
+        File(packages, "${fw.key}.name").delete()
+        fw.catalog?.let { prefs.edit().remove("cat:$it").apply() }
+        if (prefs.getString("current_key", null) == fw.key) current = null
+    }
+
+    /** M-VAVE's V15, carried in the app (the library's "mvave-v15"). */
     fun stock(): Firmware {
-        val known = prefs.getString("stock_key", null)
-        if (known != null && File(packages, "$known.fwsc").exists()) return Firmware(known, STOCK_NAME)
+        prefs.getString("stock_key", null)?.let { k ->
+            get(k)?.let {
+                if (it.catalog != null) return it
+                // (a package kept before the library existed: tie it to its entry)
+                val fw = it.copy(name = STOCK_NAME, version = "V15", catalog = STOCK_CATALOG)
+                writeMeta(fw)
+                prefs.edit().putString("cat:$STOCK_CATALOG", k).apply()
+                return fw
+            }
+        }
         val bytes = context.assets.open("firmware/FM-1_015.fwsc").use { it.readBytes() }
-        val fw = add(bytes, STOCK_NAME)
+        val fw = add(bytes, STOCK_NAME, "V15", STOCK_CATALOG, 0)
         prefs.edit().putString("stock_key", fw.key).apply()
         return fw
     }
 
     fun bytes(fw: Firmware): ByteArray = File(packages, "${fw.key}.fwsc").readBytes()
-
-    fun exists(fw: Firmware) = File(packages, "${fw.key}.fwsc").exists()
 
     fun save(fw: Firmware): ByteArray? = File(saves, "${fw.key}.flash").takeIf { it.exists() }?.readBytes()
 
@@ -51,11 +102,7 @@ class Store(private val context: Context) {
     }
 
     var current: Firmware?
-        get() {
-            val key = prefs.getString("current_key", null) ?: return null
-            val name = File(packages, "$key.name").takeIf { it.exists() }?.readText() ?: key
-            return Firmware(key, name).takeIf { exists(it) }
-        }
+        get() = prefs.getString("current_key", null)?.let { get(it) }
         set(fw) {
             prefs.edit().putString("current_key", fw?.key).apply()
         }
@@ -68,6 +115,11 @@ class Store(private val context: Context) {
         get() = prefs.getBoolean("show_status", true)
         set(v) = prefs.edit().putBoolean("show_status", v).apply()
 
+    /** The library's last tab (0 FM-1, 1 SMK-37, 2 on the phone). */
+    var libraryTab: Int
+        get() = prefs.getInt("library_tab", 0)
+        set(v) = prefs.edit().putInt("library_tab", v).apply()
+
     private fun writeAtomic(f: File, bytes: ByteArray) {
         val tmp = File(f.parentFile, f.name + ".tmp")
         tmp.writeBytes(bytes)
@@ -79,5 +131,6 @@ class Store(private val context: Context) {
 
     companion object {
         const val STOCK_NAME = "M-VAVE FM-1 V15"
+        const val STOCK_CATALOG = "fm1:mvave-v15"
     }
 }

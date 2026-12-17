@@ -22,7 +22,10 @@ libreria firmware e salvataggi.
 **Fase 1** (questa): firmware stock V15 incluso, qualsiasi `.fwsc` apribile da file, pannello FM-1
 e SMK-37 completo e multitouch, audio, salvataggio automatico della flash per ogni firmware.
 
-Prossime fasi: MIDI USB/Bluetooth, libreria firmware scaricabile dal web (catalogo di fm1-emu),
+Libreria firmware (menu ☰): cataloghi FM-1 (FM-1 Firmware Hub + elenco di fm1-emu) e SMK-37
+(porting di genkigenki), con schermate, ricerca, download dai siti degli autori e uso offline.
+
+Prossime fasi: MIDI USB/Bluetooth,
 export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.
 
 ## Uso
