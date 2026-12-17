@@ -33,6 +33,8 @@ class MainActivity : Activity() {
     private lateinit var store: Store
     private lateinit var panel: PanelView
     private lateinit var status: TextView
+    private lateinit var boardSwitch: TextView
+    private lateinit var bar: android.widget.LinearLayout
     private val main = Handler(Looper.getMainLooper())
     /** boots, stops and file work, in order, off the UI thread */
     private val worker = Executors.newSingleThreadExecutor()
@@ -61,20 +63,32 @@ class MainActivity : Activity() {
         panel = PanelView(this)
         root.addView(panel, FrameLayout.LayoutParams(-1, -1))
 
+        // the menu and the FM-1 | SMK-37 switch, together in one small bar over the panel
+        val bar = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.HORIZONTAL }
         val menu = TextView(this).apply {
             text = "☰"
             setTextColor(Color.rgb(0xc9, 0xc6, 0xbd))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10f)
-                setColor(Color.argb(0x90, 0x2b, 0x2c, 0x2f))
-            }
+            background = pill()
             setOnClickListener { showMenu(it) }
         }
-        root.addView(menu, FrameLayout.LayoutParams(dp(48f).toInt(), dp(48f).toInt(), Gravity.TOP or Gravity.START).apply {
-            setMargins(dp(8f).toInt(), dp(8f).toInt(), 0, 0)
+        bar.addView(menu, android.widget.LinearLayout.LayoutParams(dp(44f).toInt(), dp(40f).toInt()))
+        // one tap plays the other instrument's last firmware
+        boardSwitch = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(dp(10f).toInt(), dp(6f).toInt(), dp(10f).toInt(), dp(6f).toInt())
+            minHeight = dp(40f).toInt()
+            background = pill()
+            setOnClickListener { switchBoard() }
+        }
+        bar.addView(boardSwitch, android.widget.LinearLayout.LayoutParams(-2, -2))
+        root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            setMargins(dp(8f).toInt(), dp(6f).toInt(), 0, 0)
         })
+        this.bar = bar
+        showBoard(store.current?.board ?: 0)
 
         status = TextView(this).apply {
             setTextColor(Color.argb(0xb0, 0xc9, 0xc6, 0xbd))
@@ -138,9 +152,84 @@ class MainActivity : Activity() {
             }
             main.post {
                 panel.resetPanel()
+                showBoard(Native.board())
                 if (why != null) toast("${fw.name}: $why")
             }
         }
+    }
+
+    private fun pill() = GradientDrawable().apply {
+        cornerRadius = dp(10f)
+        setColor(Color.argb(0x90, 0x2b, 0x2c, 0x2f))
+    }
+
+    /**
+     * The switch's label, with the instrument that plays in bright; and where the bar goes: the
+     * FM-1 leaves the top left corner free, the SMK-37 fills the screen and its free place is
+     * the band above the knobs, right of the screen.
+     */
+    private fun showBoard(board: Int) {
+        (bar.layoutParams as FrameLayout.LayoutParams).let { lp ->
+            lp.gravity = Gravity.TOP or if (board == 1) Gravity.CENTER_HORIZONTAL else Gravity.START
+            lp.leftMargin = if (board == 1) 0 else dp(8f).toInt()
+            bar.layoutParams = lp
+        }
+        bar.translationX = if (board == 1) dp(40f) else 0f
+        // (FM-1: a column in the margin left of the panel; SMK-37: a row)
+        bar.orientation = if (board == 1) android.widget.LinearLayout.HORIZONTAL else android.widget.LinearLayout.VERTICAL
+        (boardSwitch.layoutParams as android.widget.LinearLayout.LayoutParams).let { lp ->
+            lp.leftMargin = if (board == 1) dp(6f).toInt() else 0
+            lp.topMargin = if (board == 1) 0 else dp(6f).toInt()
+            boardSwitch.layoutParams = lp
+        }
+        val on = Color.rgb(0xf2, 0xee, 0xe4)
+        val off = Color.argb(0x80, 0xc9, 0xc6, 0xbd)
+        val t = android.text.SpannableString(if (board == 1) "FM-1  ⇄  SMK-37" else "FM-1  ⇄\nSMK-37")
+        val span = { c: Int -> android.text.style.ForegroundColorSpan(c) }
+        val smk = t.indexOf("SMK")
+        t.setSpan(span(if (board == 0) on else off), 0, 4, 0)
+        t.setSpan(span(off), 4, smk, 0)
+        t.setSpan(span(if (board == 1) on else off), smk, t.length, 0)
+        val bold = android.text.style.StyleSpan(android.graphics.Typeface.BOLD)
+        if (board == 0) t.setSpan(bold, 0, 4, 0) else t.setSpan(bold, smk, t.length, 0)
+        boardSwitch.text = t
+    }
+
+    /** Play the other instrument: its last firmware, else M-VAVE's own (downloaded once). */
+    private fun switchBoard() {
+        val to = 1 - (running?.board ?: store.current?.board ?: 0)
+        worker.execute {
+            val fw = store.lastFor(to)
+            main.post { if (fw != null) start(fw) else smkStock() }
+        }
+    }
+
+    /**
+     * M-VAVE's SMK-37 firmware: from the phone, or downloaded from M-VAVE's server the first
+     * time; without a connection, the first SMK-37 firmware the APK carries.
+     */
+    private fun smkStock() {
+        store.forCatalog(Store.SMK_STOCK_CATALOG)?.let { start(it); return }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(Store.SMK_STOCK_NAME)
+            .setMessage("Lo scarico dal sito di M-VAVE (circa 700 KB), una volta sola…")
+            .setCancelable(false)
+            .show()
+        Thread {
+            val fw = try {
+                val bytes = Catalog.fetch(Store.SMK_STOCK_URL, 16 shl 20)
+                require(Catalog.sha256(bytes) == Store.SMK_STOCK_SHA) { "il file di M-VAVE non è quello atteso" }
+                store.add(bytes, Store.SMK_STOCK_NAME, "016", Store.SMK_STOCK_CATALOG, 1)
+            } catch (e: Exception) {
+                main.post { toast("Firmware M-VAVE SMK-37 non scaricato (${e.message}): suono un firmware SMK-37 incluso.") }
+                store.bundledSmk()
+            }
+            main.post {
+                dlg.dismiss()
+                hideSystemBars()
+                if (fw != null) start(fw)
+            }
+        }.start()
     }
 
     /** (worker) stop the machine and keep its flash */
@@ -163,7 +252,9 @@ class MainActivity : Activity() {
         val pm = PopupMenu(this, anchor)
         val m = pm.menu
         m.add(0, 7, 0, "Libreria firmware (FM-1 e SMK-37)…")
-        m.add(0, 1, 0, "Firmware M-VAVE V15 (incluso)")
+        m.add(0, 1, 0, "Firmware M-VAVE FM-1 V15 (incluso)")
+        m.add(0, 8, 0, "Firmware M-VAVE SMK-37 016" +
+            if (store.forCatalog(Store.SMK_STOCK_CATALOG) == null) " (scarica da M-VAVE)" else "")
         m.add(0, 2, 1, "Apri firmware da file (.fwsc)…")
         m.add(0, 3, 2, "Riavvia firmware")
         if (Native.board() == 0) {
@@ -186,6 +277,7 @@ class MainActivity : Activity() {
                 }
                 6 -> about()
                 7 -> startActivity(Intent(this, LibraryActivity::class.java))
+                8 -> smkStock()
                 in 100 until 100 + Native.themeCount() -> {
                     store.theme = item.itemId - 100
                     Native.setTheme(store.theme)

@@ -1,5 +1,5 @@
 {
- "note": "Firmwares carried in the APK: the FM-1 Firmware Hub's ten most installed (2026-12-17) and InfeKt. Each is downloaded at build time from its maker's own release or site and checked against the Hub's SHA-256. Licenses: GPL-3.0 / MPL-2.0; sources at 'source'.",
+ "note": "Firmwares carried in the APK: the FM-1 Firmware Hub's ten most installed (2026-12-17) and InfeKt; for the SMK-37, two of genkigenki's ports (board \"smk37\"). Each is downloaded at build time from its maker's own release or site and checked against its SHA-256 (the Hub's for the FM-1). Licenses: GPL-3.0 / MPL-2.0; sources at 'source'.",
  "firmwares": [
   {
    "id": "sloop",
@@ -132,6 +132,32 @@
    "url": "https://j0kerpack.github.io/InfeKt-FM1/downloads/infekt-fm1-1.26.0-multi-ble.fwsc",
    "sha256": "ddd534c3d1420aff93e3b83cc39561b5495b89df0118d5171698117986e1e4ed",
    "size": 628795
+  },
+  {
+   "id": "erik37",
+   "board": "smk37",
+   "name": "Erik37",
+   "version": "1.3",
+   "author": "genkigenki",
+   "license": "GPL-3.0",
+   "repo": "https://github.com/genkigenki/erik37",
+   "source": "https://github.com/genkigenki/erik37",
+   "url": "https://genkigenki.github.io/smk37/firmware/erik37-1.3.fwsc",
+   "sha256": "a39557d3443086b6efc880bd2e8259bd53a4193c16e4089204b6cf21dd789656",
+   "size": 651224
+  },
+  {
+   "id": "snoop37",
+   "board": "smk37",
+   "name": "Snoop37",
+   "version": "2.8.5",
+   "author": "isod89, SMK-37 port by genkigenki",
+   "license": "GPL-3.0",
+   "repo": "https://github.com/genkigenki/sloop-fm1/tree/snoop37-2.8.5",
+   "source": "https://github.com/genkigenki/sloop-fm1/tree/snoop37-2.8.5",
+   "url": "https://genkigenki.github.io/smk37/firmware/snoop37-2.8.5.fwsc",
+   "sha256": "f88556a77d5998180b7e88a72f08fff7c835fdc5731ff43fd4283a55b54fffc8",
+   "size": 651233
   }
  ]
 }

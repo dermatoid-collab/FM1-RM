@@ -1,7 +1,7 @@
 Firmwares included in FM1-RM
 
-Each is the unchanged package its maker publishes, checked against the SHA-256 listed by
-The Firmware Hub (https://thefirmwarehub.com). Each belongs to its maker and keeps its own license.
+Each is the unchanged package its maker publishes, checked against its SHA-256 (for the FM-1, the one
+listed by The Firmware Hub, https://thefirmwarehub.com). Each belongs to its maker and keeps its own license.
 The complete corresponding source of each is at the address given (the release's tagged source).
 License texts: GPL-3.0.txt, MPL-2.0.txt, Apache-2.0.txt.
 
@@ -62,3 +62,15 @@ InfeKt-FM1 1.26.0 — J0KERPACK — GPL-3.0
   repository: https://github.com/j0kerpack/InfeKt-FM1
   source: https://github.com/j0kerpack/InfeKt-FM1/tree/v1.26.0
   package: https://j0kerpack.github.io/InfeKt-FM1/downloads/infekt-fm1-1.26.0-multi-ble.fwsc
+
+SMK-37
+
+Erik37 1.3 — genkigenki — GPL-3.0
+  repository: https://github.com/genkigenki/erik37
+  source: https://github.com/genkigenki/erik37
+  package: https://genkigenki.github.io/smk37/firmware/erik37-1.3.fwsc
+
+Snoop37 2.8.5 — isod89 (SLOOP), SMK-37 port by genkigenki — GPL-3.0
+  repository: https://github.com/genkigenki/sloop-fm1/tree/snoop37-2.8.5
+  source: https://github.com/genkigenki/sloop-fm1/tree/snoop37-2.8.5
+  package: https://genkigenki.github.io/smk37/firmware/snoop37-2.8.5.fwsc

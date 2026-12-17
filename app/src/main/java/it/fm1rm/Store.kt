@@ -85,7 +85,9 @@ class Store(private val context: Context) {
             val o = list.getJSONObject(i)
             val key = o.getString("sha256").lowercase().take(16)
             val id = o.getString("id")
-            val fw = Firmware(key, o.getString("name"), o.optString("version"), "fm1:$id", 0, "bundled/$id.fwsc")
+            val board = if (o.optString("board") == "smk37") 1 else 0
+            val catalog = (if (board == 1) "smk37:" else "fm1:") + id
+            val fw = Firmware(key, o.getString("name"), o.optString("version"), catalog, board, "bundled/$id.fwsc")
             if (get(key)?.asset == null) writeMeta(fw)
             edit.putString("cat:${fw.catalog}", key)
         }
@@ -139,8 +141,23 @@ class Store(private val context: Context) {
     var current: Firmware?
         get() = prefs.getString("current_key", null)?.let { get(it) }
         set(fw) {
-            prefs.edit().putString("current_key", fw?.key).apply()
+            val e = prefs.edit().putString("current_key", fw?.key)
+            if (fw != null) e.putString("last_board_${fw.board}", fw.key)
+            e.apply()
         }
+
+    /**
+     * The firmware to play on [board] (0 FM-1, 1 SMK-37): the last one played there, else V15 for
+     * the FM-1 and the first SMK-37 firmware the APK carries.
+     */
+    fun lastFor(board: Int): Firmware? {
+        prefs.getString("last_board_$board", null)?.let { get(it) }?.takeIf { it.board == board }?.let { return it }
+        if (board == 0) return stock()
+        return forCatalog(SMK_STOCK_CATALOG)
+    }
+
+    /** The first SMK-37 firmware the APK carries (when M-VAVE's own cannot be had). */
+    fun bundledSmk(): Firmware? = all().firstOrNull { it.board == 1 && it.asset != null }
 
     var theme: Int
         get() = prefs.getInt("theme", 0)
@@ -167,5 +184,14 @@ class Store(private val context: Context) {
     companion object {
         const val STOCK_NAME = "M-VAVE FM-1 V15"
         const val STOCK_CATALOG = "fm1:mvave-v15"
+
+        /**
+         * M-VAVE's SMK-37 Pro firmware 016. Its license is M-VAVE's own, so the APK does not
+         * carry it: the app downloads it from M-VAVE's own server, once, and checks it.
+         */
+        const val SMK_STOCK_NAME = "M-VAVE SMK-37 Pro 016"
+        const val SMK_STOCK_CATALOG = "smk37:stock"
+        const val SMK_STOCK_URL = "https://yms-file-store.oss-cn-hongkong.aliyuncs.com/software/firmware/SMK-37Pro/SMK-37%20Pro_016.fwsc"
+        const val SMK_STOCK_SHA = "2d98ce72530e71d617384963423820536f094501299e2cfec0a8d3c3fb6bcfb0"
     }
 }

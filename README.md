@@ -29,7 +29,9 @@ testato, problemi noti), download dalle release degli autori con verifica SHA-25
 
 Inclusi nell'APK (`app/bundled.json`, scaricati in build dagli autori e verificati): M-VAVE V15 e i
 10 firmware più installati sul Hub al 17/12/2026 (SLOOP, JIANT FM, Skiff, Felucca, AMB-1, FMini-1,
-OberVave, Mutable Dreams, X0X, CoralFlower) più InfeKt. Licenze e sorgenti in
+OberVave, Mutable Dreams, X0X, CoralFlower) più InfeKt; per l'SMK-37 Erik37 e Snoop37 di
+genkigenki. Il firmware originale SMK-37 Pro 016 di M-VAVE ha una licenza proprietaria e non è
+nell'APK: l'app lo scarica una volta dal server di M-VAVE (verificato con SHA-256). Licenze e sorgenti in
 `app/src/main/assets/licenses/FIRMWARE.txt`.
 
 Prossime fasi: MIDI USB/Bluetooth,
@@ -37,8 +39,10 @@ export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.
 
 ## Uso
 
-- **☰** in alto a sinistra: firmware incluso, apri `.fwsc` da file, riavvio, colore pannello,
-  riga di stato, licenze.
+- **☰**: libreria, firmware M-VAVE (FM-1 V15, SMK-37 016), apri `.fwsc` da file, riavvio,
+  colore pannello, riga di stato, licenze.
+- **FM-1 ⇄ SMK-37**, accanto a ☰: passa all'altro strumento, con l'ultimo firmware usato su
+  quello (la prima volta: V15 per l'FM-1, il firmware M-VAVE per l'SMK-37).
 - Tasti e pulsanti: tocco (più dita insieme; scorrendo sui tasti si fa glissando).
   Encoder: trascina in su/giù. MASTER: trascina in su/giù.
 - Riga di stato: velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
