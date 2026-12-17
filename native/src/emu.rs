@@ -25,6 +25,9 @@ pub struct Published {
 }
 
 /// Input for the machine, applied in order.
+/** Emulated ms between two readings of the LEDs. */
+const LED_MS: u64 = 16;
+
 pub enum Cmd {
     Act(Action),
     /// SMK-37: the next keys' velocity (µs between a key's two contacts)
@@ -159,6 +162,11 @@ fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
     let mut anchor = 0.0f64;
     let mut last_sound_ms = f64::NEG_INFINITY;
     let mut last_pub = Instant::now();
+    // the LEDs are read in emulated time, every LED_MS of it, as fm1-live does: read on the
+    // wall clock they would come out dark whenever the machine waited for the audio between
+    // two reads (no time run, no LED lit), and blink
+    let mut leds = [0.0f32; 41];
+    let mut led_ms = 0u64;
     let mut last_save_check = Instant::now();
     let mut saved_rev = m.soc.flash.revision;
     let (mut speed_ms, mut speed_t) = (0.0f64, Instant::now());
@@ -233,13 +241,17 @@ fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
 
         if last_pub.elapsed() >= Duration::from_millis(8) {
             last_pub = Instant::now();
-            let leds = if m.soc.board == Board::Smk37 {
-                let mut l = [0.0; 41];
-                l[..fm1_soc::smk::NLED].copy_from_slice(&m.soc.periph.smk.led_take());
-                l
-            } else {
-                m.soc.periph.led_shown()
-            };
+            let now_ms = m.soc.periph.ms();
+            if now_ms >= led_ms + LED_MS || now_ms < led_ms {
+                led_ms = now_ms;
+                leds = if m.soc.board == Board::Smk37 {
+                    let mut l = [0.0; 41];
+                    l[..fm1_soc::smk::NLED].copy_from_slice(&m.soc.periph.smk.led_take());
+                    l
+                } else {
+                    m.soc.periph.led_shown()
+                };
+            }
             let t = speed_t.elapsed().as_secs_f64();
             if t >= 1.0 {
                 let e = emu_ms(&m);
