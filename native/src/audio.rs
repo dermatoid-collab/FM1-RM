@@ -164,6 +164,7 @@ impl Output {
         0
     }
     pub fn grow(&self, _max: i32) {}
+    pub fn shrink(&self) {}
 }
 
 #[cfg(not(target_os = "android"))]
@@ -218,6 +219,15 @@ impl Output {
         unsafe { AAudioStream_getBufferSizeInFrames(self.stream) }
     }
 
+    /// One burst less of buffering (after a calm stretch), down to the usual two.
+    pub fn shrink(&self) {
+        unsafe {
+            let now = AAudioStream_getBufferSizeInFrames(self.stream);
+            if now > self.burst * 2 {
+                AAudioStream_setBufferSizeInFrames(self.stream, now - self.burst);
+            }
+        }
+    }
     /// One more burst of buffering (after underruns), up to `max` bursts.
     pub fn grow(&self, max: i32) {
         unsafe {

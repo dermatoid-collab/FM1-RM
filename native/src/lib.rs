@@ -13,6 +13,7 @@ mod panel_smk;
 
 pub mod audio;
 pub mod emu;
+pub mod perf;
 pub mod ring;
 pub mod ui;
 

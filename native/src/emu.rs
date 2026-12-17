@@ -6,6 +6,7 @@
 //! publishes (LCD, LEDs, pads, status) and sends input through a queue.
 
 use crate::audio::{self, Output};
+use crate::perf;
 use fm1_soc::{machine, Action, Board};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -142,6 +143,18 @@ fn raise_priority() {
     }
 }
 
+/// The audio ring's fill target (44.1 kHz frames): where it starts and stays (~17 ms), the most
+/// it may grow to after underruns (~93 ms), and its steps.
+const TARGET_MIN: usize = 768;
+const TARGET_MAX: usize = 4096;
+const TARGET_UP: usize = 256;
+const TARGET_DOWN: usize = 64;
+/// After an underrun the target rises at most once in this time (one stall starves many
+/// callbacks in a row: it is one underrun, not ten)...
+const RAISE_EVERY: Duration = Duration::from_millis(250);
+/// ...and comes back down one step each time this goes by without one.
+const LOWER_AFTER: Duration = Duration::from_secs(4);
+
 /// How far the emulation may run ahead of the wall clock while it is silent (ms).
 const WALL_LEAD_MS: f64 = 8.0;
 /// A run chunk: cpu0 instructions (as the web page's).
@@ -149,14 +162,18 @@ const CHUNK: u32 = 20_000;
 
 fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
     raise_priority();
+    let fast = perf::fast_cores_only();
+    let mut hint = perf::Hint::for_this_thread();
     let audio = s.audio.clone();
     let mut out = Output::open(audio.clone()).ok();
     let hz = m.soc.periph.hz as f64;
     let emu_ms = |m: &machine::Machine| m.soc.periph.cycles as f64 * 1000.0 / hz;
 
-    // the ring's fill target: a little more than the device's buffer, raised on underruns
-    let mut target: usize = 1024;
+    // the ring's fill target: raised on underruns, lowered again while there are none
+    let mut target: usize = TARGET_MIN;
     let mut seen_underruns = 0u64;
+    let mut last_raise = Instant::now().checked_sub(RAISE_EVERY).unwrap_or_else(Instant::now);
+    let mut calm_since = Instant::now();
     let started = Instant::now();
     // the wall clock's offset to the emulated one (re-anchored whenever audio paces)
     let mut anchor = 0.0f64;
@@ -191,9 +208,19 @@ fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
         let u = audio.underruns.load(Ordering::Relaxed);
         if u != seen_underruns {
             seen_underruns = u;
-            target = (target + 256).min(6144);
+            calm_since = Instant::now();
+            if last_raise.elapsed() >= RAISE_EVERY {
+                last_raise = Instant::now();
+                target = (target + TARGET_UP).min(TARGET_MAX);
+                if let Some(o) = &out {
+                    o.grow(4);
+                }
+            }
+        } else if calm_since.elapsed() >= LOWER_AFTER {
+            calm_since = Instant::now();
+            target = target.saturating_sub(TARGET_DOWN).max(TARGET_MIN);
             if let Some(o) = &out {
-                o.grow(4);
+                o.shrink();
             }
         }
 
@@ -234,8 +261,11 @@ fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
             let mut a = a;
             a.clear();
             m.soc.periph.audio = a;
-            busy += t_run.elapsed();
+            let worked = t_run.elapsed();
+            busy += worked;
+            hint.worked(worked);
         } else {
+            hint.worked(Duration::ZERO);
             std::thread::sleep(Duration::from_micros(700));
         }
 
@@ -279,13 +309,18 @@ fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
             o.pads = m.soc.periph.smk.pads;
             o.halted = m.halted().map(|h| h.to_string());
             o.status = format!(
-                "{:.2}x · CPU {:.0}% · {} MHz · buffer {:.0} ms · {} underruns{}",
+                "{:.2}x · CPU {:.0}% · {} MHz · buffer {:.0} ms · {} underruns{}{}{}",
                 speed,
                 load * 100.0,
                 (hz / 1e6) as u32,
-                (target as f64 + out.as_ref().map_or(0, |o| o.buffer_frames()) as f64) / 44.1,
+                // (what is queued ahead of the speaker: the ring, then the device's buffer)
+                out.as_ref().map_or(0.0, |o| {
+                    audio.ring.len() as f64 / 44.1 + o.buffer_frames() as f64 * 1000.0 / o.rate as f64
+                }),
                 seen_underruns,
-                if out.is_none() { " · NO AUDIO" } else { "" }
+                if out.is_none() { " · NO AUDIO" } else { "" },
+                if hint.active() { " · hint" } else { "" },
+                fast.map_or(String::new(), |n| format!(" · {n} fast cores"))
             );
             if save.is_some() {
                 o.save = save;
