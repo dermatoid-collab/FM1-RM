@@ -22,8 +22,15 @@ libreria firmware e salvataggi.
 **Fase 1** (questa): firmware stock V15 incluso, qualsiasi `.fwsc` apribile da file, pannello FM-1
 e SMK-37 completo e multitouch, audio, salvataggio automatico della flash per ogni firmware.
 
-Libreria firmware (menu ☰): cataloghi FM-1 (FM-1 Firmware Hub + elenco di fm1-emu) e SMK-37
-(porting di genkigenki), con schermate, ricerca, download dai siti degli autori e uso offline.
+Libreria firmware (menu ☰): per l'FM-1 l'elenco ufficiale di [The Firmware Hub](https://thefirmwarehub.com)
+(CC BY 4.0, letto al massimo una volta al giorno come chiedono le sue regole) unito ai test di fm1-emu;
+per l'SMK-37 i porting di genkigenki dall'elenco di fm1-emu. Schermate, ricerca, badge (beta, non
+testato, problemi noti), download dalle release degli autori con verifica SHA-256, uso offline.
+
+Inclusi nell'APK (`app/bundled.json`, scaricati in build dagli autori e verificati): M-VAVE V15 e i
+10 firmware più installati sul Hub al 17/12/2026 (SLOOP, JIANT FM, Skiff, Felucca, AMB-1, FMini-1,
+OberVave, Mutable Dreams, X0X, CoralFlower) più InfeKt. Licenze e sorgenti in
+`app/src/main/assets/licenses/FIRMWARE.txt`.
 
 Prossime fasi: MIDI USB/Bluetooth,
 export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.

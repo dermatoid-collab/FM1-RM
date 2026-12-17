@@ -103,6 +103,8 @@ class LibraryActivity : Activity() {
             setTextColor(dim)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(dp(4), dp(4), dp(4), dp(4))
+            // (a working link to the Hub, as its licence asks)
+            setOnClickListener { if (tab == 0) browse(Catalog.HUB) }
         }
         root.addView(info)
 
@@ -160,9 +162,11 @@ class LibraryActivity : Activity() {
             tab == 2 -> "$all firmware sul telefono · le patch salvate restano anche se elimini un firmware"
             entries[tab] == null -> "Scarico il catalogo…"
             else -> {
-                val src = if (tab == 1) "porting SMK-37 di genkigenki" else "FM-1 Firmware Hub ed elenco di fm1-emu"
+                // (the Hub's licence asks for its name and address where its list is shown)
+                val src = if (tab == 1) "porting SMK-37 di genkigenki, elenco di fm1-emu"
+                    else "Elenco firmware: The Firmware Hub – thefirmwarehub.com (CC BY 4.0, unito ai test di fm1-emu)"
                 val shown = if (rows.size != all) "${rows.size} di $all" else "$all"
-                "$shown firmware · $src · tocca per scaricare e suonare"
+                "$shown firmware · $src"
             }
         }
         adapter.notifyDataSetChanged()
@@ -172,7 +176,7 @@ class LibraryActivity : Activity() {
         if (loud) info.text = "Aggiorno il catalogo…"
         net.execute {
             try {
-                val e = catalog.refresh(board)
+                val e = catalog.refresh(board, loud)
                 main.post {
                     entries[board] = e
                     if (tab == board || tab == 2) rebuild()
@@ -197,7 +201,7 @@ class LibraryActivity : Activity() {
                 .setTitle(fw.name + if (fw.version.isNotEmpty()) " ${fw.version}" else "")
                 .setMessage(if (fw.board == 1) "SMK-37" else "Firmware sul telefono")
                 .setPositiveButton("Suona") { _, _ -> play(fw) }
-                .setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) }
+                .apply { if (fw.asset == null) setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) } }
                 .setNegativeButton("Chiudi", null)
                 .show()
             return
@@ -206,11 +210,16 @@ class LibraryActivity : Activity() {
         val msg = buildString {
             if (e.about.isNotEmpty()) append(e.about).append("\n\n")
             append("Autore: ").append(e.author).append('\n')
+            if (e.repo.isNotEmpty()) append(e.repo).append('\n')
+            e.problem?.let { append("\n⚠ Nell'emulatore: ").append(it).append('\n') }
+            if (e.problem == null && !e.tested) append("\nNon ancora provato nell'emulatore di fm1-emu: potrebbe non funzionare.\n")
+            if (e.beta) append("Versione beta.\n")
             if (e.license.isNotEmpty()) append("Licenza: ").append(e.license).append('\n')
             when {
+                fw?.asset != null -> append("\nIncluso nell'app.")
                 fw != null -> append("\nGià sul telefono.")
                 e.byo -> append("\nFirmware originale M-VAVE: lo scarico dal sito di M-VAVE, per uso sul tuo dispositivo.")
-                e.source == null -> append("\nQuesto firmware non ha un pacchetto scaricabile: si installa solo dalla pagina dell'autore.")
+                !e.downloadable -> append("\nQuesto firmware non ha un pacchetto scaricabile: si installa solo dalla pagina dell'autore.")
                 else -> append("\nViene scaricato dal sito dell'autore.")
             }
         }
@@ -222,9 +231,10 @@ class LibraryActivity : Activity() {
         when {
             fw != null -> {
                 d.setPositiveButton("Suona") { _, _ -> play(fw) }
-                d.setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) }
+                if (fw.asset == null) d.setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) }
+                else if (site.isNotEmpty()) d.setNeutralButton("Pagina dell'autore") { _, _ -> browse(site) }
             }
-            e.source != null -> {
+            e.downloadable -> {
                 d.setPositiveButton(if (e.byo) "Scarica da M-VAVE" else "Scarica e suona") { _, _ -> download(e) }
                 if (site.isNotEmpty()) d.setNeutralButton("Pagina dell'autore") { _, _ -> browse(site) }
             }
@@ -253,7 +263,7 @@ class LibraryActivity : Activity() {
     }
 
     private fun download(e: Catalog.Entry) {
-        val url = e.source ?: return
+        if (!e.downloadable) return
         val cancelled = AtomicBoolean(false)
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
         val text = TextView(this).apply { setPadding(0, dp(8), 0, 0) }
@@ -271,7 +281,7 @@ class LibraryActivity : Activity() {
             .show()
         net.execute {
             try {
-                val bytes = Catalog.fetch(url, 16 shl 20, { n, total ->
+                val bytes = catalog.download(e, { n, total ->
                     main.post {
                         if (total > 0) {
                             bar.isIndeterminate = false
@@ -292,8 +302,9 @@ class LibraryActivity : Activity() {
                     if (!cancelled.get()) {
                         AlertDialog.Builder(this)
                             .setTitle("Download non riuscito")
-                            .setMessage("${e.name}: ${ex.message}\n\nIl file è sul sito dell'autore ($url): se il link è cambiato, puoi scaricarlo dal browser e aprirlo con \"Apri firmware da file\".")
+                            .setMessage("${e.name}:\n${ex.message}\n\nPuoi scaricare il file .fwsc dalla pagina dell'autore e aprirlo con \"Apri firmware da file\".")
                             .setPositiveButton("OK", null)
+                            .apply { if (e.repo.isNotEmpty()) setNeutralButton("Pagina dell'autore") { _, _ -> browse(e.repo) } }
                             .show()
                     }
                 }
@@ -315,11 +326,12 @@ class LibraryActivity : Activity() {
         into.tag = k
         thumbs.get(k)?.let { into.setImageBitmap(it); return }
         into.setImageDrawable(null)
-        if (k in noShot) return
+        val url = e.shot
+        if (k in noShot || url == null) return
         shots.execute {
             val file = File(cacheDir, "shots/${k.replace(':', '_')}.webp")
             val bmp = try {
-                val bytes = if (file.exists()) file.readBytes() else Catalog.fetch(e.shot, 1 shl 20).also {
+                val bytes = if (file.exists()) file.readBytes() else Catalog.fetch(url, 1 shl 20).also {
                     file.parentFile?.mkdirs()
                     file.writeBytes(it)
                 }
@@ -354,11 +366,20 @@ class LibraryActivity : Activity() {
                 sub.text = e.author + if (e.license.isNotEmpty()) " · ${e.license.substringBefore(" (")}" else ""
                 about.text = e.about
                 about.visibility = View.VISIBLE
-                badge.text = when {
-                    r.fw != null -> "✓ sul telefono"
-                    e.source == null -> "solo dal sito"
-                    else -> ""
-                }
+                badge.text = listOfNotNull(
+                    when {
+                        r.fw?.asset != null -> "✓ incluso"
+                        r.fw != null -> "✓ sul telefono"
+                        !e.downloadable -> "solo dal sito"
+                        else -> null
+                    },
+                    if (e.beta) "beta" else null,
+                    when {
+                        e.problem != null -> "⚠ problemi noti"
+                        !e.tested -> "non ancora testato"
+                        else -> null
+                    },
+                ).joinToString("\n")
                 loadShot(e, img)
             } else {
                 val fw = r.fw!!

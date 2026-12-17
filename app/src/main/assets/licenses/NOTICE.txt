@@ -9,5 +9,13 @@ Bundled firmware: M-VAVE FM-1 firmware V15 (FM-1_015.fwsc), the recovery image M
 distributes under the Apache License, Version 2.0 in its FM1 Open SDK
 (https://github.com/m-vave/fm1_open, sdk/firmware/FM-1_015.fwsc), unmodified: see Apache-2.0.txt.
 
-Every other firmware is downloaded by the user from its author's own site, or opened from a
-file; each keeps its own license. FM1-RM is not affiliated with M-VAVE.
+Also bundled, unmodified: the ten most installed firmwares on The Firmware Hub and InfeKt, each
+from its maker's own release, under GPL-3.0 or MPL-2.0: see FIRMWARE.txt for each one's maker,
+license and source. Every other firmware is downloaded by the user from its maker's own site, or
+opened from a file; each keeps its own license.
+
+Firmware list: The Firmware Hub – https://thefirmwarehub.com (CC BY 4.0,
+https://creativecommons.org/licenses/by/4.0/), joined in the app with fm1-emu's test results.
+Firmware descriptions and pictures belong to their makers.
+
+FM1-RM is not affiliated with M-VAVE or The Firmware Hub.

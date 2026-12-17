@@ -91,7 +91,46 @@ val fetchStock by tasks.registering {
     }
 }
 
-tasks.named("preBuild") { dependsOn(buildRust, fetchStock) }
+// ---------------------------------------------------------------- the bundled community firmwares
+
+// app/bundled.json: the firmwares the APK carries, each downloaded from its maker's own release or
+// site and checked against the SHA-256 the FM-1 Firmware Hub lists for it.
+val bundledList = file("bundled.json")
+val bundledDir = file("src/main/assets/bundled")
+
+val fetchBundled by tasks.registering {
+    description = "Downloads the bundled community firmwares and checks their hashes"
+    inputs.file(bundledList)
+    outputs.dir(bundledDir)
+    doLast {
+        fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+        @Suppress("UNCHECKED_CAST")
+        val list = (groovy.json.JsonSlurper().parse(bundledList) as Map<String, Any>)["firmwares"] as List<Map<String, Any>>
+        bundledDir.mkdirs()
+        for (fw in list) {
+            val out = File(bundledDir, "${fw["id"]}.fwsc")
+            val want = fw["sha256"] as String
+            if (out.exists() && sha(out.readBytes()) == want) continue
+            var bytes: ByteArray? = null
+            for (attempt in 1..4) {
+                try {
+                    val c = URI(fw["url"] as String).toURL().openConnection()
+                    c.setRequestProperty("User-Agent", "FM1-RM build")
+                    bytes = c.getInputStream().use { it.readBytes() }
+                    break
+                } catch (e: Exception) {
+                    if (attempt == 4) throw e
+                    Thread.sleep(2000L * attempt)
+                }
+            }
+            check(sha(bytes!!) == want) { "${fw["id"]}: unexpected SHA-256 from ${fw["url"]}" }
+            out.writeBytes(bytes)
+        }
+        bundledList.copyTo(File(bundledDir, "bundled.json"), overwrite = true)
+    }
+}
+
+tasks.named("preBuild") { dependsOn(buildRust, fetchStock, fetchBundled) }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")

@@ -13,7 +13,15 @@ import java.security.MessageDigest
  */
 class Store(private val context: Context) {
     /** A package on the phone. [catalog]: its library entry ("fm1:<id>" / "smk37:<id>"), if any. */
-    data class Firmware(val key: String, val name: String, val version: String = "", val catalog: String? = null, val board: Int = 0)
+    data class Firmware(
+        val key: String,
+        val name: String,
+        val version: String = "",
+        val catalog: String? = null,
+        val board: Int = 0,
+        /** carried in the APK (assets/bundled/<file>): it cannot be deleted */
+        val asset: String? = null,
+    )
 
     private val packages = File(context.filesDir, "packages").apply { mkdirs() }
     private val saves = File(context.filesDir, "saves").apply { mkdirs() }
@@ -39,19 +47,19 @@ class Store(private val context: Context) {
             .put("version", fw.version)
             .put("board", fw.board)
         fw.catalog?.let { j.put("catalog", it) }
+        fw.asset?.let { j.put("asset", it) }
         File(packages, "${fw.key}.json").writeText(j.toString())
     }
 
     /** What the package with [key] is, if the phone has it. */
     fun get(key: String): Firmware? {
-        if (!File(packages, "$key.fwsc").exists()) return null
         val meta = File(packages, "$key.json")
-        if (meta.exists()) {
-            val j = runCatching { JSONObject(meta.readText()) }.getOrNull()
-            if (j != null) {
-                return Firmware(key, j.optString("name", key), j.optString("version"),
-                    j.optString("catalog").ifEmpty { null }, j.optInt("board", 0))
-            }
+        val j = if (meta.exists()) runCatching { JSONObject(meta.readText()) }.getOrNull() else null
+        val asset = j?.optString("asset")?.ifEmpty { null }
+        if (asset == null && !File(packages, "$key.fwsc").exists()) return null
+        if (j != null) {
+            return Firmware(key, j.optString("name", key), j.optString("version"),
+                j.optString("catalog").ifEmpty { null }, j.optInt("board", 0), asset)
         }
         val name = File(packages, "$key.name").takeIf { it.exists() }?.readText() ?: key
         return Firmware(key, name)
@@ -59,14 +67,36 @@ class Store(private val context: Context) {
 
     /** Every package on the phone, by name. */
     fun all(): List<Firmware> =
-        packages.listFiles { f -> f.name.endsWith(".fwsc") }.orEmpty()
-            .mapNotNull { get(it.name.removeSuffix(".fwsc")) }
+        packages.listFiles { f -> f.name.endsWith(".fwsc") || f.name.endsWith(".json") }.orEmpty()
+            .map { it.name.substringBeforeLast('.') }.distinct()
+            .mapNotNull { get(it) }
             .sortedBy { it.name.lowercase() }
+
+    /**
+     * The firmwares the APK carries (assets/bundled/bundled.json): known to the store from the
+     * first start, read from the APK when played (no copy).
+     */
+    fun registerBundled() {
+        val list = runCatching {
+            JSONObject(context.assets.open("bundled/bundled.json").bufferedReader().readText()).getJSONArray("firmwares")
+        }.getOrNull() ?: return
+        val edit = prefs.edit()
+        for (i in 0 until list.length()) {
+            val o = list.getJSONObject(i)
+            val key = o.getString("sha256").lowercase().take(16)
+            val id = o.getString("id")
+            val fw = Firmware(key, o.getString("name"), o.optString("version"), "fm1:$id", 0, "bundled/$id.fwsc")
+            if (get(key)?.asset == null) writeMeta(fw)
+            edit.putString("cat:${fw.catalog}", key)
+        }
+        edit.apply()
+    }
 
     /** The package downloaded for library entry [catalog], if the phone has it. */
     fun forCatalog(catalog: String): Firmware? = prefs.getString("cat:$catalog", null)?.let { get(it) }
 
     fun delete(fw: Firmware) {
+        if (fw.asset != null) return
         File(packages, "${fw.key}.fwsc").delete()
         File(packages, "${fw.key}.json").delete()
         File(packages, "${fw.key}.name").delete()
@@ -92,7 +122,12 @@ class Store(private val context: Context) {
         return fw
     }
 
-    fun bytes(fw: Firmware): ByteArray = File(packages, "${fw.key}.fwsc").readBytes()
+    fun bytes(fw: Firmware): ByteArray {
+        val f = File(packages, "${fw.key}.fwsc")
+        if (f.exists()) return f.readBytes()
+        val asset = fw.asset ?: get(fw.key)?.asset ?: throw java.io.FileNotFoundException(fw.name)
+        return context.assets.open(asset).use { it.readBytes() }
+    }
 
     fun save(fw: Firmware): ByteArray? = File(saves, "${fw.key}.flash").takeIf { it.exists() }?.readBytes()
 
