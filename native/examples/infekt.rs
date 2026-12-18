@@ -16,7 +16,7 @@ fn main() {
         jobs.push(Job::Wave { slot: slot.parse().unwrap(), name: name.into(), wav: std::fs::read(&p).unwrap() });
     }
     let t = std::time::Instant::now();
-    let o = install(&pkg, None, &BootOptions { mhz: 240, flash_part: 0, jit: true }, &jobs).unwrap();
+    let o = install(&pkg, None, &BootOptions { mhz: 240, flash_part: 0, jit: true, usb: false }, &jobs).unwrap();
     println!("{} in {:?}; save {} bytes", o.report, t.elapsed(), o.records.len());
     std::fs::write(&a[4], &o.records).unwrap();
 }

@@ -138,6 +138,36 @@ class Store(private val context: Context) {
         if (records.isEmpty()) f.delete() else writeAtomic(f, records)
     }
 
+    // ---------------------------------------------------------------- snapshots
+
+    /** A firmware's flash kept under a name: `snapshots/<key>/<file>.fm1save`. */
+    data class Snapshot(val file: File, val name: String, val firmware: String, val key: String, val created: Long)
+
+    private val snapshots = File(context.filesDir, "snapshots")
+
+    /** Keep [records] (a save of [fw]) as a snapshot called [name]. */
+    fun addSnapshot(fw: Firmware, name: String, records: ByteArray): Snapshot {
+        val dir = File(snapshots, fw.key).apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        val f = File(dir, "$now.fm1save")
+        writeAtomic(f, snapshotBytes(fw, name, records, now))
+        return Snapshot(f, name, fw.name, fw.key, now)
+    }
+
+    /** [fw]'s snapshots, the newest first. */
+    fun snapshots(fw: Firmware): List<Snapshot> =
+        File(snapshots, fw.key).listFiles { f -> f.name.endsWith(".fm1save") }.orEmpty()
+            .mapNotNull { f -> runCatching { readSnapshot(f.readBytes()).first.copy(file = f) }.getOrNull() }
+            .sortedByDescending { it.created }
+
+    fun deleteSnapshot(s: Snapshot) = s.file.delete()
+
+    fun renameSnapshot(s: Snapshot, name: String) {
+        val (_, records) = readSnapshot(s.file.readBytes())
+        val fw = get(s.key) ?: Firmware(s.key, s.firmware)
+        writeAtomic(s.file, snapshotBytes(fw, name, records, s.created))
+    }
+
     var current: Firmware?
         get() = prefs.getString("current_key", null)?.let { get(it) }
         set(fw) {
@@ -171,6 +201,11 @@ class Store(private val context: Context) {
         get() = prefs.getBoolean("show_status", true)
         set(v) = prefs.edit().putBoolean("show_status", v).apply()
 
+    /** The last address typed for a web editor. */
+    var editorUrl: String
+        get() = prefs.getString("editor_url", null) ?: "https://shrub.audio/editor/"
+        set(v) = prefs.edit().putString("editor_url", v).apply()
+
     /** The library's last tab (0 FM-1, 1 SMK-37, 2 on the phone). */
     var libraryTab: Int
         get() = prefs.getInt("library_tab", 0)
@@ -186,6 +221,29 @@ class Store(private val context: Context) {
     }
 
     companion object {
+        /**
+         * A snapshot file (.fm1save): the line `FM1RM-SAVE 1`, a line of JSON (name, firmware's
+         * name and key, board, when), then the flash save records (the emulator's web page format).
+         */
+        private const val MAGIC = "FM1RM-SAVE 1\n"
+
+        fun snapshotBytes(fw: Firmware, name: String, records: ByteArray, created: Long): ByteArray {
+            val j = JSONObject().put("name", name).put("firmware", fw.name).put("key", fw.key)
+                .put("board", fw.board).put("created", created)
+            return (MAGIC + j.toString() + "\n").toByteArray() + records
+        }
+
+        /** A snapshot file's header and records; throws if it is not one. */
+        fun readSnapshot(bytes: ByteArray): Pair<Snapshot, ByteArray> {
+            val m = MAGIC.toByteArray()
+            require(bytes.size > m.size && bytes.copyOfRange(0, m.size).contentEquals(m)) { "non è uno snapshot FM1-RM (.fm1save)" }
+            val nl = (m.size until bytes.size).firstOrNull { bytes[it] == '\n'.code.toByte() } ?: error("snapshot rovinato")
+            val j = JSONObject(String(bytes, m.size, nl - m.size, Charsets.UTF_8))
+            val records = bytes.copyOfRange(nl + 1, bytes.size)
+            require(records.size % (4096 + 4) == 0) { "snapshot rovinato" }
+            return Snapshot(File(""), j.optString("name"), j.optString("firmware"), j.getString("key"), j.optLong("created")) to records
+        }
+
         const val STOCK_NAME = "M-VAVE FM-1 V15"
         const val STOCK_CATALOG = "fm1:mvave-v15"
 

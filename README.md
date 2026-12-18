@@ -36,7 +36,7 @@ nell'APK: l'app lo scarica una volta dal server di M-VAVE (verificato con SHA-25
 dal sito dell'autore quando lo scegli. Licenze e sorgenti in `app/src/main/assets/licenses/FIRMWARE.txt`.
 
 Prossime fasi: MIDI USB/Bluetooth,
-export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.
+banchi DX7 `.syx`, rifiniture SMK-37.
 
 ## Uso
 
@@ -53,6 +53,22 @@ export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.
   di emulazione, buffer audio, underrun.
 - L'emulazione si ferma quando l'app va in background e riparte (dalla flash salvata) quando torna
   in primo piano.
+
+### Editor web via USB e snapshot
+
+- **☰ → Editor web via USB**: apre nell'app un editor o installatore web che usa Web MIDI (Chrome
+  sul computer), collegato al synth emulato come da un cavo USB. Android non ha Web MIDI: l'app lo
+  fornisce con un suo ponte (`assets/webmidi.js`); la pagina è quella del sito, caricata come in un
+  browser. Mentre l'editor è aperto il synth gira con il cavo collegato (più pesante); "Suona il synth"
+  torna al pannello con l'editor aperto dietro, "Chiudi editor" toglie il cavo. I file che l'editor
+  fa scaricare finiscono in Download/FM1-RM. Provato con l'editor di InfeKt (si collega, legge
+  patch e wave). **SHRUB**: ☰ → Editor SHRUB apre shrub.audio/editor; sperimentale: nella prova sul
+  server (emulazione lenta) l'editor scambia dati con il synth ma resta su "Looking for SHRUB…".
+  L'installatore web di SHRUB non funziona (riavvia l'FM-1 in modalità aggiornamento, che
+  l'emulatore non ha) e non serve: il firmware lo carica l'app.
+- **☰ → Snapshot dei suoni**: salva con un nome tutta la flash del firmware in uso (suoni, banchi,
+  impostazioni), senza fermare il synth; ricaricala quando vuoi, esportala come file `.fm1save` o
+  importala da file (serve lo stesso firmware sul telefono).
 
 ### Suoni di InfeKt
 

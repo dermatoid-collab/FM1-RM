@@ -174,9 +174,10 @@ class Catalog(context: Context) {
         // SHRUB (Xfer Records): free, not on the Hub. Downloaded from its maker's site when chosen,
         // never shipped in the APK (all rights reserved); no fixed SHA-256, the site has the latest.
         if (out.none { it.id.contains("shrub", ignoreCase = true) }) out += Entry(
-            0, "shrub", "SHRUB", "2.47", "Steve Duda (Xfer Records)", "Gratuito, tutti i diritti riservati",
-            "Synth a wavetable in stile Serum, con sequencer, basso e batteria. I preset si caricano con " +
-                "l'editor SHRUB (shrub.audio): al primo avvio c'è solo INIT.",
+            0, "shrub", "SHRUB", "", "Steve Duda (Xfer Records)", "Gratuito, tutti i diritti riservati",
+            "Synth a wavetable in stile Serum, con sequencer, basso e batteria. L'ultima versione dal sito " +
+                "dell'autore. Al primo avvio c'è solo INIT: i preset arrivano dall'editor SHRUB (☰ → Editor SHRUB, " +
+                "sperimentale); salvali poi con ☰ → Snapshot dei suoni.",
             SHRUB_SITE, listOf(Source(SHRUB_PACKAGE)), null, byo = false, installer = SHRUB_SITE + "editor/install",
             beta = false, tested = true, problem = null, shot = null, installs = Int.MAX_VALUE - 1,
         )

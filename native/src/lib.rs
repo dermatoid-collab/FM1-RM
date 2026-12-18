@@ -14,6 +14,7 @@ mod panel_smk;
 pub mod audio;
 pub mod emu;
 pub mod infekt;
+pub mod midi;
 pub mod perf;
 pub mod ring;
 pub mod ui;
@@ -67,6 +68,7 @@ pub extern "system" fn Java_it_fm1rm_Native_boot<'l>(
     mhz: jint,
     flash_part: jint,
     jit: jboolean,
+    usb: jboolean,
 ) -> jstring {
     let Ok(pkg) = env.convert_byte_array(&pkg) else { return jstr(&mut env, "cannot read the package") };
     let saved = if saved.is_null() { None } else { env.convert_byte_array(&saved).ok() };
@@ -74,7 +76,7 @@ pub extern "system" fn Java_it_fm1rm_Native_boot<'l>(
     if let Some(old) = g.take() {
         drop(old);
     }
-    let o = BootOptions { mhz: mhz.clamp(10, 480) as u32, flash_part: flash_part as u32, jit: jit != 0 };
+    let o = BootOptions { mhz: mhz.clamp(10, 480) as u32, flash_part: flash_part as u32, jit: jit != 0, usb: usb != 0 };
     match Emu::boot(&pkg, saved.as_deref(), &o) {
         Ok(e) => {
             let board = (e.board == Board::Smk37) as u32;
@@ -121,7 +123,7 @@ pub extern "system" fn Java_it_fm1rm_Native_infektInstall<'l>(
     };
     let saved = if saved.is_null() { None } else { env.convert_byte_array(&saved).ok() };
     let Some(jobs) = parse_jobs(&blob) else { return answer(&mut env, 1, "richiesta non valida", &[]) };
-    let o = BootOptions { mhz: mhz.clamp(10, 480) as u32, flash_part: flash_part as u32, jit: jit != 0 };
+    let o = BootOptions { mhz: mhz.clamp(10, 480) as u32, flash_part: flash_part as u32, jit: jit != 0, usb: false };
     let r = std::panic::catch_unwind(|| infekt::install(&pkg, saved.as_deref(), &o, &jobs));
     match r {
         Ok(Ok(out)) => answer(&mut env, 0, &out.report, &out.records),
@@ -314,6 +316,65 @@ pub extern "system" fn Java_it_fm1rm_Native_midi<'l>(env: JNIEnv<'l>, _c: JClass
     let (off, len) = (off.max(0) as usize, len.max(0) as usize);
     let Some(bytes) = all.get(off..(off + len).min(all.len())) else { return };
     send(bytes.iter().map(|&b| Action::Midi { b }).collect(), None);
+}
+
+/// The running machine's whole flash as save records, without stopping it (waits up to 3 s for
+/// a flash write under way to end); null when none runs or it did not answer.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_records<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jbyteArray {
+    let shared = match EMU.lock().unwrap().as_ref() {
+        Some(e) => {
+            e.shared.out.lock().unwrap().records = None;
+            e.send_cmd(Cmd::Records);
+            e.shared.clone()
+        }
+        None => return std::ptr::null_mut(),
+    };
+    for _ in 0..300 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        if let Some(r) = shared.out.lock().unwrap().records.take() {
+            return jbytes(&mut env, &r);
+        }
+    }
+    std::ptr::null_mut()
+}
+
+/// MIDI from the computer over the USB cable (a machine booted with `usb`): a stream of
+/// messages, as Web MIDI's send() takes them, each handed to the device whole.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_usbSend<'l>(env: JNIEnv<'l>, _c: JClass<'l>, data: JByteArray<'l>) {
+    let Ok(bytes) = env.convert_byte_array(&data) else { return };
+    if let Some(e) = EMU.lock().unwrap().as_ref() {
+        for m in midi::split(&bytes) {
+            e.send_cmd(Cmd::UsbMidi(m));
+        }
+    }
+}
+
+/// What the device sent the computer over the USB cable since the last call: each message as
+/// its length (16 bits, big-endian) and its bytes; null when nothing came.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_usbTake<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jbyteArray {
+    let msgs = EMU.lock().unwrap().as_ref().map(|e| std::mem::take(&mut e.shared.out.lock().unwrap().usb_in)).unwrap_or_default();
+    if msgs.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let mut v = Vec::new();
+    for m in msgs {
+        v.extend_from_slice(&(m.len().min(0xffff) as u16).to_be_bytes());
+        v.extend_from_slice(&m[..m.len().min(0xffff)]);
+    }
+    jbytes(&mut env, &v)
+}
+
+/// The name the firmware gives itself on the USB cable, once the computer has set it up; null before.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_usbProduct<'l>(mut env: JNIEnv<'l>, _c: JClass<'l>) -> jstring {
+    let p = EMU.lock().unwrap().as_ref().and_then(|e| e.shared.out.lock().unwrap().usb_product.clone());
+    match p {
+        Some(p) => jstr(&mut env, &p),
+        None => std::ptr::null_mut(),
+    }
 }
 
 /// The status line (speed, clock, buffer), and why the machine halted if it has.

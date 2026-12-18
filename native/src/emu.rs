@@ -23,7 +23,16 @@ pub struct Published {
     pub halted: Option<String>,
     /// changed flash sectors as save records, when the flash changed since the last take
     pub save: Option<Vec<u8>>,
+    /// the USB cable (BootOptions::usb): the name the firmware gives itself once a computer
+    /// has set it up, and the MIDI messages it sent the computer, not yet taken
+    pub usb_product: Option<String>,
+    pub usb_in: Vec<Vec<u8>>,
+    /// the whole flash's save records, asked for with Cmd::Records
+    pub records: Option<Vec<u8>>,
 }
+
+/// The most MIDI messages from the device kept for the UI (a page not reading them drops the oldest).
+const USB_IN_MAX: usize = 4096;
 
 /// Input for the machine, applied in order.
 /** Emulated ms between two readings of the LEDs. */
@@ -33,6 +42,10 @@ pub enum Cmd {
     Act(Action),
     /// SMK-37: the next keys' velocity (µs between a key's two contacts)
     Velocity(u32),
+    /// One complete MIDI message from the computer over the USB cable.
+    UsbMidi(Vec<u8>),
+    /// The save records now (once the flash is not mid-write): Published::records.
+    Records,
 }
 
 pub struct Shared {
@@ -52,6 +65,8 @@ pub struct BootOptions {
     pub mhz: u32,
     pub flash_part: u32,
     pub jit: bool,
+    /// a USB cable to a computer, plugged in at power-on (for a web editor: lib.rs usbSend)
+    pub usb: bool,
 }
 
 /// Save records: each changed sector as its little-endian flash offset and its 4 KiB (the
@@ -90,6 +105,9 @@ pub fn new_machine(pkg: &[u8], saved: Option<&[u8]>, o: &BootOptions) -> Result<
             let _ = m.restore_sectors(&sectors);
         }
     }
+    if o.usb {
+        m.soc.usb_plug();
+    }
     Ok(m)
 }
 
@@ -112,6 +130,9 @@ impl Emu {
                 status: String::new(),
                 halted: None,
                 save: None,
+                usb_product: None,
+                usb_in: Vec::new(),
+                records: None,
             }),
             running: AtomicBool::new(true),
             audio: Arc::new(audio::Shared::new(16384)),
@@ -127,6 +148,10 @@ impl Emu {
 
     pub fn send(&self, a: Action) {
         self.shared.cmds.lock().unwrap().push(Cmd::Act(a));
+    }
+
+    pub fn send_cmd(&self, c: Cmd) {
+        self.shared.cmds.lock().unwrap().push(c);
     }
 
     /// Stop the machine; returns its save records (the flash as it ended).
@@ -201,6 +226,7 @@ fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
     // wall time spent running the machine (the rest is sleep): how much of a core it needs
     let (mut busy, mut load) = (Duration::ZERO, 0.0f64);
     let mut lcd_rev = u32::MAX;
+    let mut want_records = false;
 
     while s.running.load(Ordering::Acquire) {
         if let Ok(mut q) = s.cmds.try_lock() {
@@ -208,6 +234,8 @@ fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
                 match c {
                     Cmd::Act(a) => m.soc.periph.apply(&a),
                     Cmd::Velocity(us) => m.soc.periph.smk_vel_us = us,
+                    Cmd::UsbMidi(msg) => m.soc.usb.midi_send(&msg),
+                    Cmd::Records => want_records = true,
                 }
             }
         }
@@ -334,6 +362,21 @@ fn run(mut m: machine::Machine, s: Arc<Shared>) -> Vec<u8> {
             );
             if save.is_some() {
                 o.save = save;
+            }
+            if want_records && !m.soc.flash.busy() {
+                want_records = false;
+                o.records = Some(records(&m));
+            }
+            if o.usb_product.is_none() {
+                o.usb_product = m.soc.usb.product().map(str::to_string);
+            }
+            let msgs = m.soc.usb.midi_take();
+            if !msgs.is_empty() {
+                o.usb_in.extend(msgs);
+                let n = o.usb_in.len();
+                if n > USB_IN_MAX {
+                    o.usb_in.drain(..n - USB_IN_MAX);
+                }
             }
         }
     }

@@ -15,6 +15,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.PopupMenu
 import android.widget.TextView
@@ -40,6 +41,12 @@ class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var running: Store.Firmware? = null
     private val infekt by lazy { InfeKt(this) }
+    private lateinit var root: FrameLayout
+    /** a web editor open (the machine then runs with a USB cable), and its button when hidden */
+    private var editor: WebEditor? = null
+    private lateinit var editorPill: TextView
+    /** the snapshot being exported (REQ_EXPORT) */
+    private var exporting: Store.Snapshot? = null
 
     private val tick = object : Runnable {
         override fun run() {
@@ -60,7 +67,7 @@ class MainActivity : Activity() {
         }
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(0x18, 0x19, 0x1b)) }
+        root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(0x18, 0x19, 0x1b)) }
         panel = PanelView(this)
         root.addView(panel, FrameLayout.LayoutParams(-1, -1))
 
@@ -85,6 +92,19 @@ class MainActivity : Activity() {
             setOnClickListener { switchBoard() }
         }
         bar.addView(boardSwitch, android.widget.LinearLayout.LayoutParams(-2, -2))
+        // back to the web editor, while it is open behind the panel
+        editorPill = TextView(this).apply {
+            text = "Editor ▲"
+            setTextColor(Color.rgb(0xc9, 0xc6, 0xbd))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            gravity = Gravity.CENTER
+            setPadding(dp(10f).toInt(), dp(6f).toInt(), dp(10f).toInt(), dp(6f).toInt())
+            minHeight = dp(40f).toInt()
+            background = pill()
+            visibility = View.GONE
+            setOnClickListener { editor?.show(true) }
+        }
+        bar.addView(editorPill, android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6f).toInt() })
         root.addView(bar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             setMargins(dp(8f).toInt(), dp(6f).toInt(), 0, 0)
         })
@@ -108,10 +128,12 @@ class MainActivity : Activity() {
         super.onStart()
         val fw = store.current ?: worker.submit<Store.Firmware> { store.stock() }.get()
         start(fw)
+        editor?.resume()
         main.post(tick)
     }
 
     override fun onStop() {
+        editor?.pause()
         main.removeCallbacks(tick)
         worker.execute { stopMachine() }
         super.onStop()
@@ -149,7 +171,7 @@ class MainActivity : Activity() {
         worker.execute {
             stopMachine()
             val why = try {
-                Native.boot(store.bytes(fw), store.save(fw), 240, 0, true)
+                Native.boot(store.bytes(fw), store.save(fw), 240, 0, true, editor != null)
             } catch (e: Exception) {
                 e.message ?: e.toString()
             }
@@ -277,6 +299,14 @@ class MainActivity : Activity() {
             sub.add(0, 21, 1, "Importa suoni da file (.zip, .syx, .mid, .wav)…")
             sub.add(0, 22, 2, "Sito di InfeKt (guida, download)")
         }
+        if (running != null) {
+            if (isShrub(running)) m.add(0, 30, 3, if (editor != null) "Editor SHRUB (aperto)" else "Editor SHRUB (shrub.audio, via USB, sperimentale)…")
+            m.add(0, 31, 3, "Editor web via USB (indirizzo)…")
+            val sub = m.addSubMenu(0, 40, 3, "Snapshot dei suoni")
+            sub.add(0, 41, 0, "Salva snapshot…")
+            sub.add(0, 42, 1, "Snapshot salvati (carica, esporta, elimina)…")
+            sub.add(0, 43, 2, "Importa snapshot da file (.fm1save)…")
+        }
         m.add(0, 5, 4, if (store.showStatus) "Nascondi stato" else "Mostra stato")
         m.add(0, 6, 5, "Informazioni e licenze")
         pm.setOnMenuItemClickListener { item ->
@@ -294,6 +324,11 @@ class MainActivity : Activity() {
                 20 -> running?.let { infektFactory(it, ask = true) }
                 21 -> openImport()
                 22 -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(InfeKt.SITE)))
+                30 -> openEditor(WebEditor.SHRUB_EDITOR)
+                31 -> askEditorUrl()
+                41 -> saveSnapshot()
+                42 -> listSnapshots()
+                43 -> openPicker(REQ_SNAP_IMPORT)
                 in 100 until 100 + Native.themeCount() -> {
                     store.theme = item.itemId - 100
                     Native.setTheme(store.theme)
@@ -317,6 +352,24 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == WebEditor.REQ_FILES) {
+            editor?.filesChosen(resultCode, data)
+            return
+        }
+        if (requestCode == REQ_SNAP_IMPORT && resultCode == RESULT_OK) {
+            data?.data?.let { importSnapshot(it) }
+            return
+        }
+        if (requestCode == REQ_EXPORT) {
+            val s = exporting
+            exporting = null
+            val uri = data?.data
+            if (resultCode == RESULT_OK && s != null && uri != null) worker.execute {
+                val ok = runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(s.file.readBytes()) } }.isSuccess
+                main.post { toast(if (ok) "Snapshot esportato" else "Esportazione non riuscita") }
+            }
+            return
+        }
         if (requestCode == REQ_IMPORT && resultCode == RESULT_OK && data != null) {
             val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
             importFiles(uris)
@@ -437,6 +490,200 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------------------------------------------------------------- web editor (USB)
+
+    private fun isShrub(fw: Store.Firmware?) =
+        fw != null && (fw.catalog == "fm1:shrub" || fw.name.contains("shrub", ignoreCase = true))
+
+    /**
+     * A web editor over the panel, the emulated device on a USB cable to it: the machine boots
+     * again with the cable (from its save), and again without when the editor closes.
+     */
+    private fun openEditor(url: String) {
+        val fw = running ?: return
+        editor?.let { it.show(true); return }
+        editor = WebEditor(this, root, url,
+            onClose = {
+                editor = null
+                editorPill.visibility = View.GONE
+                running?.let { start(it) }
+                hideSystemBars()
+            },
+            onShown = { on -> editorPill.visibility = if (on) View.GONE else View.VISIBLE })
+        start(fw)
+        toast("Il synth riparte collegato via USB all'editor (più lento finché l'editor è aperto)")
+    }
+
+    private fun askEditorUrl() {
+        val input = EditText(this).apply {
+            setText(store.editorUrl)
+            setSingleLine()
+            selectAll()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Editor web via USB")
+            .setMessage("L'indirizzo di un editor o installatore web che usa Web MIDI (https). Il synth emulato è il dispositivo USB.")
+            .setView(input)
+            .setPositiveButton("Apri") { _, _ ->
+                val u = input.text.toString().trim().let { if (it.startsWith("http")) it else "https://$it" }
+                store.editorUrl = u
+                openEditor(u)
+            }
+            .setNegativeButton("Annulla", null)
+            .setOnDismissListener { hideSystemBars() }
+            .show()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val e = editor
+        if (e != null && e.shown) e.show(false) else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
+    // ---------------------------------------------------------------- snapshots
+
+    private fun dateOf(ms: Long) = java.text.SimpleDateFormat("d MMM yyyy HH:mm", java.util.Locale.ITALY).format(java.util.Date(ms))
+
+    /** The running firmware's flash as it is now, kept under a name. */
+    private fun saveSnapshot() {
+        val fw = running ?: return
+        val input = EditText(this).apply {
+            setText("${fw.name} · ${dateOf(System.currentTimeMillis())}")
+            setSingleLine()
+            selectAll()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Salva snapshot")
+            .setMessage("Tutti i suoni e le impostazioni di ${fw.name} come sono adesso.")
+            .setView(input)
+            .setPositiveButton("Salva") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { fw.name }
+                worker.execute {
+                    val rec = if (running == fw) Native.records() else null
+                    val ok = rec != null
+                    if (ok) {
+                        store.writeSave(fw, rec!!)
+                        store.addSnapshot(fw, name, rec)
+                    }
+                    main.post { toast(if (ok) "Snapshot \"$name\" salvato" else "Snapshot non salvato: il synth non risponde") }
+                }
+            }
+            .setNegativeButton("Annulla", null)
+            .setOnDismissListener { hideSystemBars() }
+            .show()
+    }
+
+    private fun listSnapshots() {
+        val fw = running ?: return
+        val list = store.snapshots(fw)
+        if (list.isEmpty()) {
+            toast("Nessuno snapshot per ${fw.name}: ☰ → Snapshot dei suoni → Salva snapshot")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Snapshot di ${fw.name}")
+            .setItems(list.map { "${it.name}\n${dateOf(it.created)}" }.toTypedArray()) { _, i -> snapshotActions(fw, list[i]) }
+            .setNegativeButton("Chiudi", null)
+            .setOnDismissListener { hideSystemBars() }
+            .show()
+    }
+
+    private fun snapshotActions(fw: Store.Firmware, s: Store.Snapshot) {
+        AlertDialog.Builder(this)
+            .setTitle(s.name)
+            .setItems(arrayOf("Carica", "Esporta come file…", "Rinomina…", "Elimina")) { _, which ->
+                when (which) {
+                    0 -> confirmLoad(fw, s)
+                    1 -> {
+                        exporting = s
+                        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/octet-stream"
+                            putExtra(Intent.EXTRA_TITLE, s.name.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".fm1save")
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(i, REQ_EXPORT)
+                    }
+                    2 -> {
+                        val input = EditText(this).apply { setText(s.name); setSingleLine(); selectAll() }
+                        AlertDialog.Builder(this).setTitle("Rinomina snapshot").setView(input)
+                            .setPositiveButton("OK") { _, _ ->
+                                val n = input.text.toString().trim()
+                                if (n.isNotEmpty()) worker.execute { store.renameSnapshot(s, n) }
+                            }
+                            .setNegativeButton("Annulla", null)
+                            .setOnDismissListener { hideSystemBars() }
+                            .show()
+                    }
+                    3 -> AlertDialog.Builder(this).setTitle("Eliminare \"${s.name}\"?")
+                        .setPositiveButton("Elimina") { _, _ -> worker.execute { store.deleteSnapshot(s) } }
+                        .setNegativeButton("Annulla", null)
+                        .setOnDismissListener { hideSystemBars() }
+                        .show()
+                }
+            }
+            .setOnDismissListener { hideSystemBars() }
+            .show()
+    }
+
+    private fun confirmLoad(fw: Store.Firmware, s: Store.Snapshot) {
+        AlertDialog.Builder(this)
+            .setTitle("Caricare \"${s.name}\"?")
+            .setMessage("I suoni attuali di ${fw.name} vengono sostituiti: se ti servono, salvali prima come snapshot.")
+            .setPositiveButton("Carica") { _, _ -> loadSnapshot(fw, s.file.readBytes()) }
+            .setNegativeButton("Annulla", null)
+            .setOnDismissListener { hideSystemBars() }
+            .show()
+    }
+
+    /** [fw] plays from the snapshot [bytes] (a .fm1save). */
+    private fun loadSnapshot(fw: Store.Firmware, bytes: ByteArray) {
+        worker.execute {
+            val records = runCatching { Store.readSnapshot(bytes).second }.getOrNull()
+            if (records == null) {
+                main.post { toast("Snapshot rovinato") }
+                return@execute
+            }
+            stopMachine()
+            store.writeSave(fw, records)
+            main.post { start(fw) }
+        }
+    }
+
+    private fun openPicker(req: Int) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, req)
+    }
+
+    /** A .fm1save from a file: kept with its firmware's snapshots (the firmware must be on the phone). */
+    private fun importSnapshot(uri: Uri) {
+        worker.execute {
+            val r = runCatching {
+                val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                val (head, records) = Store.readSnapshot(bytes)
+                val fw = store.get(head.key)
+                    ?: error("serve il firmware \"${head.firmware}\", che non è sul telefono: scaricalo dalla libreria o aprilo da file, poi importa di nuovo")
+                fw to store.addSnapshot(fw, head.name, records)
+            }
+            main.post {
+                r.onFailure { e -> toast("Snapshot non importato: ${e.message}") }
+                r.onSuccess { (fw, s) ->
+                    AlertDialog.Builder(this)
+                        .setTitle("Snapshot importato")
+                        .setMessage("\"${s.name}\" per ${fw.name}. Caricarlo adesso? I suoni attuali di ${fw.name} vengono sostituiti.")
+                        .setPositiveButton("Carica") { _, _ -> loadSnapshot(fw, s.file.readBytes()) }
+                        .setNegativeButton("Più tardi", null)
+                        .setOnDismissListener { hideSystemBars() }
+                        .show()
+                }
+            }
+        }
+    }
+
     private fun displayName(uri: Uri): String {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) return c.getString(0)
@@ -459,5 +706,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_OPEN = 1
         private const val REQ_IMPORT = 2
+        // (3: WebEditor.REQ_FILES)
+        private const val REQ_SNAP_IMPORT = 4
+        private const val REQ_EXPORT = 5
     }
 }

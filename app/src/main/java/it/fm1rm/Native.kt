@@ -8,11 +8,27 @@ object Native {
         System.loadLibrary("fm1droid")
     }
 
-    /** Boot a firmware package (.fwsc) with its saved flash records; null, or why it failed. */
-    @JvmStatic external fun boot(pkg: ByteArray, saved: ByteArray?, mhz: Int, flashPart: Int, jit: Boolean): String?
+    /**
+     * Boot a firmware package (.fwsc) with its saved flash records; null, or why it failed.
+     * [usb]: a USB cable to a computer plugged in from power-on (for a web editor; it costs the
+     * emulation about as much again: the firmware's 1 kHz USB frame interrupts).
+     */
+    @JvmStatic external fun boot(pkg: ByteArray, saved: ByteArray?, mhz: Int, flashPart: Int, jit: Boolean, usb: Boolean): String?
+
+    /** MIDI from the computer over the USB cable: one or more whole messages. */
+    @JvmStatic external fun usbSend(data: ByteArray)
+
+    /** What the device sent over the USB cable since the last call: (len16 big-endian, bytes)*, or null. */
+    @JvmStatic external fun usbTake(): ByteArray?
+
+    /** The device's USB name once the computer has set it up, else null. */
+    @JvmStatic external fun usbProduct(): String?
 
     /** Stop the machine: its save records (empty if the flash is as booted), null if none ran. */
     @JvmStatic external fun stop(): ByteArray?
+
+    /** The running machine's whole flash as save records, without stopping it (null: none runs). */
+    @JvmStatic external fun records(): ByteArray?
 
     /** The save records when the flash changed since the last call, else null. */
     @JvmStatic external fun takeSave(): ByteArray?

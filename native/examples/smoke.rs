@@ -10,7 +10,7 @@ fn main() {
     let pkg = std::fs::read(&a[1]).expect("package");
     let secs: f64 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(3.0);
     let t0 = Instant::now();
-    let e = Emu::boot(&pkg, None, &BootOptions { mhz: 240, flash_part: 0, jit: true }).expect("boot");
+    let e = Emu::boot(&pkg, None, &BootOptions { mhz: 240, flash_part: 0, jit: true, usb: false }).expect("boot");
     println!("booted in {:?}, board {:?}", t0.elapsed(), e.board);
     let mut ui = Ui::new();
     ui.set_board((e.board == fm1_soc::Board::Smk37) as u32);
