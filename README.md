@@ -48,7 +48,8 @@ banchi DX7 `.syx`, rifiniture SMK-37.
   Encoder: trascina in su/giù. MASTER: trascina in su/giù.
 - FM-1, aggiunte rispetto all'originale: **PRESET− / PRESET+** accanto alle manopole (un passo
   di PRESETS a tocco, tenuti premuti scorrono), con OCT− / OCT+ spostati sotto; sullo **schermo**
-  scorri in su/giù per cambiare preset, a destra/sinistra per SELECT.
+  scorri in su/giù per cambiare preset, a destra/sinistra per SELECT; nella fascia bassa dello schermo
+  (dove molti firmware mostrano i parametri delle manopole) su/giù gira KNOB1–4, quella della colonna toccata.
 - Riga di stato: velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
   di emulazione, buffer audio, underrun.
 - L'emulazione si ferma quando l'app va in background e riparte (dalla flash salvata) quando torna

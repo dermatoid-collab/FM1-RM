@@ -20,6 +20,12 @@ const LCD_GRAB: i32 = 600;
 const LCD_LOCK: f32 = 14.0;
 const LCD_PER_PRESET: f32 = 48.0;
 const LCD_PER_SELECT: f32 = 36.0;
+const LCD_PER_KNOB: f32 = 12.0;
+/// The screen's bottom band (from this far down its 480 panel pixels), in four columns: an
+/// up / down swipe there turns KNOB1..4, whose parameters most firmwares show there.
+const LCD_KNOB_BAND: f32 = 300.0;
+/// ENCS index of KNOB1 (KNOB2..4 follow).
+const ENC_KNOB1: i32 = 3;
 /// ENCS indices of SELECT and PRESETS.
 const ENC_SELECT: i32 = 0;
 const ENC_PRESETS: i32 = 1;
@@ -347,7 +353,8 @@ impl Ui {
     }
 
     /// A finger swiping the FM-1's screen: once it has gone LCD_LOCK one way, up / down turns
-    /// PRESETS (up: next) and left / right turns SELECT (right: next), one click per step.
+    /// PRESETS (up: next) and left / right turns SELECT (right: next), one click per step; up /
+    /// down in the bottom band turns the KNOB under the finger instead.
     fn swipe(&mut self, p: &mut Ptr, x: f32, y: f32, out: &mut Vec<Action>) {
         if p.axis == 0 {
             let (dx, dy) = (x - p.start.0, y - p.start.1);
@@ -360,7 +367,12 @@ impl Ui {
         }
         let (enc, per) = if p.axis == 1 {
             p.acc += p.last_y - y;
-            (ENC_PRESETS, LCD_PER_PRESET)
+            let (lx, ly) = (p.start.0 - panel::LCD_X as f32, p.start.1 - panel::LCD_Y as f32);
+            if ly >= LCD_KNOB_BAND {
+                (ENC_KNOB1 + ((lx / 120.0) as i32).clamp(0, 3), LCD_PER_KNOB)
+            } else {
+                (ENC_PRESETS, LCD_PER_PRESET)
+            }
         } else {
             p.acc += x - p.last_x;
             (ENC_SELECT, LCD_PER_SELECT)
@@ -450,5 +462,12 @@ mod tests {
         u.moved(3, cx - 80.0, cy + 6.0, &mut out, &mut vel);
         u.up(3, &mut out);
         assert_eq!(encs(&out), vec![(0, -1), (0, -1)]);
+        out.clear();
+        // the bottom band, third column, up 40: KNOB3 (matrix encoder 4) +3 (12 a click, counted from the touch)
+        let (kx, ky) = ((panel::LCD_X + 300) as f32, (panel::LCD_Y + 420) as f32);
+        u.down(4, kx, ky, &mut out, &mut vel);
+        u.moved(4, kx, ky - 40.0, &mut out, &mut vel);
+        u.up(4, &mut out);
+        assert_eq!(encs(&out), vec![(4, 1), (4, 1), (4, 1)]);
     }
 }
