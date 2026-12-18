@@ -14,6 +14,8 @@ const STEP_FIRST: Duration = Duration::from_millis(450);
 const STEP_EVERY: Duration = Duration::from_millis(110);
 /// `Ptr::grab` of the step buttons: STEP_GRAB + index into panel::STEPS.
 const STEP_GRAB: i32 = 500;
+/// `Ptr::grab` of the FM-1's HOLD button.
+const HOLD_GRAB: i32 = 510;
 /// `Ptr::grab` of the FM-1 screen: swiped up / down it turns PRESETS, left / right SELECT.
 const LCD_GRAB: i32 = 600;
 /// Panel pixels of swipe on the screen before its direction is chosen, and per click.
@@ -65,6 +67,9 @@ pub struct Ui {
     pointers: HashMap<i32, Ptr>,
     /// the FM-1's step buttons held, and when each steps next
     steps: [Option<Instant>; 2],
+    /// FM-1 HOLD: on, and the note keys it keeps held (each once in `holds`)
+    hold: bool,
+    latched: Vec<i32>,
     /// something changed since the last draw
     dirty: bool,
 }
@@ -88,6 +93,8 @@ impl Ui {
             analog: [0; 23],
             pointers: HashMap::new(),
             steps: [None; 2],
+            hold: false,
+            latched: Vec::new(),
             dirty: true,
         };
         u.set_board(0);
@@ -101,6 +108,8 @@ impl Ui {
         self.down = [false; 64];
         self.pointers.clear();
         self.steps = [None; 2];
+        self.hold = false;
+        self.latched.clear();
         self.analog = [0; 23];
         self.analog[ANALOG_PITCH as usize] = PITCH_REST;
         self.analog[ANALOG_MOD as usize] = MOD_REST;
@@ -179,6 +188,7 @@ impl Ui {
                 leds: &self.leds,
                 turning: &std::array::from_fn(|i| self.turning[i]),
                 steps: &std::array::from_fn(|i| self.steps[i].is_some()),
+                hold: self.hold,
             };
             panel::draw(&mut self.buf, &self.base, &st, theme);
         }
@@ -214,6 +224,7 @@ impl Ui {
             Some(panel::Ctl::Btn(id)) | Some(panel::Ctl::Key(id)) => (100 + id as i32, 0.0),
             Some(panel::Ctl::Step(i)) => (STEP_GRAB + i as i32, 0.0),
             Some(panel::Ctl::Lcd) => (LCD_GRAB, 0.0),
+            Some(panel::Ctl::Hold) => (HOLD_GRAB, 0.0),
             None => (-1, 0.0),
         }
     }
@@ -310,9 +321,19 @@ impl Ui {
             if self.board == 1 && p.held < NKEY {
                 *vel = Some(self.velocity(hy));
             }
+            // HOLD: a new chord (no finger on a note key) lets the held one go first
+            if self.hold && Self::note_key(p.held) && !self.finger_on_note() {
+                self.release_latched(out);
+            }
             self.press(p.held, out);
         } else if self.board == 1 && grab >= 200 {
             self.slide(grab, y, out);
+        } else if self.board == 0 && grab == HOLD_GRAB {
+            self.hold = !self.hold;
+            if !self.hold {
+                self.release_latched(out);
+            }
+            self.dirty = true;
         } else if self.board == 0 && (STEP_GRAB..STEP_GRAB + 2).contains(&grab) {
             let i = (grab - STEP_GRAB) as usize;
             self.step(i, out);
@@ -331,7 +352,7 @@ impl Ui {
         if (100..200).contains(&p.grab) && p.held >= keys.0 && p.held < keys.1 {
             let (h, hy) = self.hit(x, y);
             if h >= 100 + keys.0 && h < 100 + keys.1 && h - 100 != p.held {
-                self.unpress(p.held, out);
+                self.let_go(p.held, out);
                 p.held = h - 100;
                 if self.board == 1 {
                     *vel = Some(self.velocity(hy));
@@ -396,6 +417,34 @@ impl Ui {
         }
     }
 
+    /// FM-1 note keys (matrix 14..40): what HOLD keeps.
+    fn note_key(id: i32) -> bool {
+        (14..41).contains(&id)
+    }
+
+    fn finger_on_note(&self) -> bool {
+        self.pointers.values().any(|p| p.held >= 0 && Self::note_key(p.held))
+    }
+
+    /// A finger leaves key `id`: let it go, or with HOLD on (an FM-1 note key) keep it held.
+    fn let_go(&mut self, id: i32, out: &mut Vec<Action>) {
+        if self.board == 0 && self.hold && Self::note_key(id) {
+            if self.latched.contains(&id) {
+                self.unpress(id, out); // (held twice: by HOLD already, and by this finger)
+            } else {
+                self.latched.push(id);
+            }
+        } else {
+            self.unpress(id, out);
+        }
+    }
+
+    fn release_latched(&mut self, out: &mut Vec<Action>) {
+        for id in std::mem::take(&mut self.latched) {
+            self.unpress(id, out);
+        }
+    }
+
     /// One click of a step button's encoder.
     fn step(&mut self, i: usize, out: &mut Vec<Action>) {
         let (_, enc, clicks, ..) = panel::STEPS[i];
@@ -422,7 +471,7 @@ impl Ui {
             self.dirty = true;
         }
         if p.held >= 0 {
-            self.unpress(p.held, out);
+            self.let_go(p.held, out);
         }
         if self.board == 1 && (200..216).contains(&p.grab) {
             self.set_analog((p.grab - 200) as usize, 0.0, out);
@@ -438,6 +487,9 @@ impl Ui {
         for id in ids {
             self.up(id, out);
         }
+        self.release_latched(out);
+        self.hold = false;
+        self.dirty = true;
     }
 }
 
@@ -480,8 +532,12 @@ mod tests {
         assert_eq!(encs(&out), vec![(4, 1), (4, 1), (4, 1)]);
     }
 
+    /// (the keyboard style is the panel's, process-wide: tests that touch keys take turns)
+    static KEYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn piano_keys_play_the_same_notes() {
+        let _g = KEYS.lock().unwrap_or_else(|e| e.into_inner());
         let keys = |out: &[Action]| -> Vec<(u8, bool)> {
             out.iter().filter_map(|a| match a { Action::Key { id, down } => Some((*id, *down)), _ => None }).collect()
         };
@@ -499,5 +555,39 @@ mod tests {
         }
         u.set_key_style(0);
         assert_eq!(panel::key_style(), 0);
+    }
+
+    #[test]
+    fn hold_keeps_a_chord_until_the_next() {
+        let _g = KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = |out: &[Action]| -> Vec<(u8, bool)> {
+            out.iter().filter_map(|a| match a { Action::Key { id, down } => Some((*id, *down)), _ => None }).collect()
+        };
+        let (mut u, mut out, mut vel) = (Ui::new(), Vec::new(), None);
+        let at = |id: u8| {
+            let k = panel::keys().into_iter().find(|k| k.0 == id).unwrap();
+            ((k.1 + k.3 / 2) as f32, (k.2 + k.4 / 2) as f32)
+        };
+        let (hx, hy, hw, hh) = panel::HOLD;
+        let hold = ((hx + hw / 2) as f32, (hy + hh / 2) as f32);
+        u.down(1, hold.0, hold.1, &mut out, &mut vel);
+        u.up(1, &mut out);
+        // a chord of two keys, both let go: still held
+        let (a, b, c) = (at(14), at(18), at(21));
+        u.down(2, a.0, a.1, &mut out, &mut vel);
+        u.down(3, b.0, b.1, &mut out, &mut vel);
+        u.up(2, &mut out);
+        u.up(3, &mut out);
+        assert_eq!(keys(&out), vec![(14, true), (18, true)]);
+        out.clear();
+        // the next chord lets them go first
+        u.down(4, c.0, c.1, &mut out, &mut vel);
+        u.up(4, &mut out);
+        assert_eq!(keys(&out), vec![(14, false), (18, false), (21, true)]);
+        out.clear();
+        // HOLD off: the held key goes
+        u.down(5, hold.0, hold.1, &mut out, &mut vel);
+        u.up(5, &mut out);
+        assert_eq!(keys(&out), vec![(21, false)]);
     }
 }

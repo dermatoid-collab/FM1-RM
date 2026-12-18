@@ -117,6 +117,8 @@ pub enum Ctl {
     Step(usize),
     /// FM1-RM: the screen (480 x 480 panel pixels at LCD_X, LCD_Y), swiped as encoders.
     Lcd,
+    /// FM1-RM: HOLD, the app's own: keys played stay held until the next chord (any firmware).
+    Hold,
 }
 
 /// FM1-RM: buttons that turn an encoder one click a press, beside the knob (a knob is hard to
@@ -124,6 +126,8 @@ pub enum Ctl {
 /// sit where OCT-/OCT+ were; those moved to a tray below.
 pub const STEPS: [(&str, usize, i32, usize, usize, usize, usize); 2] =
     [("PRESET-", 1, -1, 62, 398, 112, 44), ("PRESET+", 1, 1, 186, 398, 112, 44)];
+/// FM1-RM: the HOLD button (x, y, w, h), in a tray of its own under PLAY / REC.
+pub const HOLD: (usize, usize, usize, usize) = (1134, 408, 112, 44);
 /// FM1-RM: the OCT buttons' tray (below the PRESET step buttons').
 pub const OCT_Y: usize = 484;
 
@@ -229,6 +233,9 @@ pub fn hit(x: f32, y: f32) -> Option<Ctl> {
         if inside(px, py, w, h) {
             return Some(Ctl::Step(i));
         }
+    }
+    if inside(HOLD.0, HOLD.1, HOLD.2, HOLD.3) {
+        return Some(Ctl::Hold);
     }
     for (_, id, px, py, w, h) in buttons() {
         if inside(px, py, w, h) {
@@ -402,6 +409,10 @@ pub fn base(theme: &Theme) -> Vec<u32> {
     for &(_, _, _, x, y, w, h) in STEPS.iter() {
         rrect(&mut b, x as f32 + 1.0, y as f32 + 3.0, w as f32, h as f32, 9.0, 0x1c1d20, 0x1c1d20);
     }
+    // FM1-RM: HOLD's tray and shadow
+    let (hx, hy, hw, hh) = HOLD;
+    rrect(&mut b, hx as f32 - 12.0, hy as f32 - 10.0, hw as f32 + 24.0, hh as f32 + 20.0, 14.0, theme.tray, theme.tray);
+    rrect(&mut b, hx as f32 + 1.0, hy as f32 + 3.0, hw as f32, hh as f32, 9.0, 0x1c1d20, 0x1c1d20);
     if key_style() == 1 {
         // FM1-RM: the piano's dark bed
         let (x, y, w, h) = PIANO;
@@ -446,6 +457,8 @@ pub struct State<'a> {
     pub turning: &'a [u32; 8],
     /// FM1-RM: the step buttons held
     pub steps: &'a [bool; 2],
+    /// FM1-RM: HOLD on
+    pub hold: bool,
 }
 
 /// LED fraction -> brightness: a fully lit LED is on ~1 tick in 11. As the eye sees it (about the square root of the
@@ -494,6 +507,11 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State, theme: &Theme) {
         rrect(buf, x as f32, y as f32 + off, w as f32, h as f32, 9.0, theme.btn_top, theme.btn_bot);
         text(buf, (x + w / 2) as f32, (y + h / 2) as f32 - 7.0 + off, name, 2, theme.btn_ink);
     }
+    // FM1-RM: HOLD, amber while on
+    let (hx, hy, hw, hh) = HOLD;
+    let l = if st.hold { 1.0 } else { 0.0 };
+    rrect(buf, hx as f32, hy as f32, hw as f32, hh as f32, 9.0, mix(theme.btn_top, AMBER, l * 0.85), mix(theme.btn_bot, AMBER, l * 0.7));
+    text(buf, (hx + hw / 2) as f32, (hy + hh / 2) as f32 - 7.0, "HOLD", 2, if st.hold { 0x2a1a03 } else { theme.btn_ink });
     if key_style() == 1 {
         piano(buf, st);
         return;
@@ -511,28 +529,37 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State, theme: &Theme) {
 }
 
 /// FM1-RM: the piano keys, drawn as the SMK-37's (panel_smk.rs): light whites with a front lip,
-/// glossy blacks over them; held keys sink, lit ones (the firmware's key LEDs) glow amber.
+/// glossy blacks over them; held keys sink. A key's LED (some firmwares light every key, InfeKt
+/// for one) shows as a small amber light near its front, the key itself keeps its colour.
 fn piano(buf: &mut [u32], st: &State) {
     let mut ks = keys();
     ks.sort_by_key(|k| k.5);
     for (id, x, y, w, h, black) in ks {
         let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
         let down = st.down[id as usize];
-        let led = bright(st.leds[id as usize]) * 0.5;
+        let led = bright(st.leds[id as usize]);
         if black {
             rrect(buf, x + 3.0, y, w, h + 8.0, 4.0, 0x030303, 0x050506);
             let (top, bot) = if down { (0x101113, 0x1d1e21) } else { (0x16171a, 0x2e3035) };
             let hh = if down { h - 2.0 } else { h - 16.0 };
-            rrect(buf, x, y, w, h, 4.0, mix(top, AMBER, led), mix(bot, AMBER, led));
-            rrect(buf, x + 4.0, y, w - 8.0, hh, 3.0, mix(0x0e0f11, AMBER, led), mix(if down { 0x15161a } else { 0x1b1c20 }, AMBER, led));
+            rrect(buf, x, y, w, h, 4.0, top, bot);
+            rrect(buf, x + 4.0, y, w - 8.0, hh, 3.0, 0x0e0f11, if down { 0x15161a } else { 0x1b1c20 });
             if !down {
                 rrect(buf, x + 8.0, y + 6.0, 3.0, hh - 14.0, 1.5, 0x34363c, 0x26282c);
+            }
+            if led > 0.0 {
+                let c = mix(0x1b1c20, AMBER, led);
+                rrect(buf, x + w / 2.0 - 7.0, y + hh - 14.0, 14.0, 5.0, 2.5, c, c);
             }
         } else {
             let (top, bot) = if down { (0xbcbdc0, 0xcfd0d3) } else { (0xd9dadd, 0xeeeff1) };
             let lip = if down { 6.0 } else { 14.0 };
-            rrect(buf, x, y, w, h, 5.0, mix(top, AMBER, led), mix(bot, AMBER, led));
+            rrect(buf, x, y, w, h, 5.0, top, bot);
             rrect(buf, x, y + h - lip, w, lip, 5.0, 0xc3c4c8, 0xa9aaae);
+            if led > 0.0 {
+                let c = mix(0xd0d1d4, AMBER, led);
+                rrect(buf, x + w / 2.0 - 9.0, y + h - lip - 16.0, 18.0, 6.0, 3.0, c, c);
+            }
             if down {
                 rrect(buf, x, y, w, 10.0, 2.0, 0x8e8f93, 0xbcbdc0);
             }
@@ -638,7 +665,7 @@ mod tests {
             down: &[false; 41],
             leds: &[0.0; 41],
             turning: &[0; 8],
-            steps: &[false; 2],
+            steps: &[false; 2], hold: false,
         };
         draw(&mut buf, &b, &st, t);
         assert_eq!(buf.len(), W * H);
@@ -660,7 +687,7 @@ mod tests {
             down: &[false; 41],
             leds: &[0.0; 41],
             turning: &[0; 8],
-            steps: &[false; 2],
+            steps: &[false; 2], hold: false,
         };
         draw(&mut buf_cool, &b_cool, &st, cool);
         draw(&mut buf_black, &b_black, &st, black);
