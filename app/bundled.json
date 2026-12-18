@@ -16,14 +16,14 @@
   {
    "id": "jiant",
    "name": "JIANT FM",
-   "version": "V10.9.27",
+   "version": "V10.9.28",
    "author": "juanjiant-bit",
    "license": "GPL-3.0",
    "repo": "https://github.com/juanjiant-bit/JIANT",
    "source": "https://github.com/juanjiant-bit/JIANT/tree/main",
-   "url": "https://juanjiant-bit.github.io/JIANT/firmware/felucca-V10.9.27.fwsc",
-   "sha256": "12fc61973532a701fe7747859b45c8b9da197d4b1eb60cfda8e2577f028203c4",
-   "size": 718080
+   "url": "https://juanjiant-bit.github.io/JIANT/firmware/felucca-V10.9.28.fwsc",
+   "sha256": "93a939774aef9ca42f14147e6bafd13db587c1fb32aa5b4a53f58ff619df2d2f",
+   "size": 717868
   },
   {
    "id": "skiff",

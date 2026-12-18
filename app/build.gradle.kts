@@ -107,26 +107,48 @@ val fetchBundled by tasks.registering {
         @Suppress("UNCHECKED_CAST")
         val list = (groovy.json.JsonSlurper().parse(bundledList) as Map<String, Any>)["firmwares"] as List<Map<String, Any>>
         bundledDir.mkdirs()
+        // A firmware that cannot be had as listed (moved or replaced by its author: they update
+        // often) is left out of this APK with a warning, not a failed build: the app offers it
+        // from the library all the same. Only those kept go into the APK's bundled.json.
+        val kept = mutableListOf<Map<String, Any>>()
         for (fw in list) {
             val out = File(bundledDir, "${fw["id"]}.fwsc")
             val want = fw["sha256"] as String
-            if (out.exists() && sha(out.readBytes()) == want) continue
+            if (out.exists() && sha(out.readBytes()) == want) {
+                kept += fw
+                continue
+            }
+            out.delete()
             var bytes: ByteArray? = null
+            var why = ""
             for (attempt in 1..4) {
                 try {
                     val c = URI(fw["url"] as String).toURL().openConnection()
+                    c.connectTimeout = 20000
+                    c.readTimeout = 60000
                     c.setRequestProperty("User-Agent", "FM1-RM build")
                     bytes = c.getInputStream().use { it.readBytes() }
                     break
+                } catch (e: java.io.FileNotFoundException) {
+                    why = "not found"
+                    break
                 } catch (e: Exception) {
-                    if (attempt == 4) throw e
-                    Thread.sleep(2000L * attempt)
+                    why = e.toString()
+                    if (attempt < 4) Thread.sleep(2000L * attempt)
                 }
             }
-            check(sha(bytes!!) == want) { "${fw["id"]}: unexpected SHA-256 from ${fw["url"]}" }
-            out.writeBytes(bytes)
+            val b = bytes
+            when {
+                b == null -> logger.warn("w: bundled firmware ${fw["id"]} left out: ${fw["url"]}: $why")
+                sha(b) != want -> logger.warn("w: bundled firmware ${fw["id"]} left out: unexpected SHA-256 from ${fw["url"]}")
+                else -> {
+                    out.writeBytes(b)
+                    kept += fw
+                }
+            }
         }
-        bundledList.copyTo(File(bundledDir, "bundled.json"), overwrite = true)
+        check(kept.any { it["id"] != null }) { "no bundled firmware could be downloaded" }
+        File(bundledDir, "bundled.json").writeText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(mapOf("firmwares" to kept))))
     }
 }
 
