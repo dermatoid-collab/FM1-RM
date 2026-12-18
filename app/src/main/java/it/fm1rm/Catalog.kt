@@ -171,6 +171,15 @@ class Catalog(context: Context) {
                 installs = if (o.s("id") == "mvave-v15") Int.MAX_VALUE else 0,
             )
         }
+        // SHRUB (Xfer Records): free, not on the Hub. Downloaded from its maker's site when chosen,
+        // never shipped in the APK (all rights reserved); no fixed SHA-256, the site has the latest.
+        if (out.none { it.id.contains("shrub", ignoreCase = true) }) out += Entry(
+            0, "shrub", "SHRUB", "2.47", "Steve Duda (Xfer Records)", "Gratuito, tutti i diritti riservati",
+            "Synth a wavetable in stile Serum, con sequencer, basso e batteria. I preset si caricano con " +
+                "l'editor SHRUB (shrub.audio): al primo avvio c'è solo INIT.",
+            SHRUB_SITE, listOf(Source(SHRUB_PACKAGE)), null, byo = false, installer = SHRUB_SITE + "editor/install",
+            beta = false, tested = true, problem = null, shot = null, installs = Int.MAX_VALUE - 1,
+        )
         // the most played first
         return out.sortedWith(compareByDescending<Entry> { it.installs }.thenBy { it.name.lowercase() })
     }
@@ -229,6 +238,8 @@ class Catalog(context: Context) {
 
     companion object {
         const val HUB = "https://thefirmwarehub.com/"
+        const val SHRUB_SITE = "https://shrub.audio/"
+        const val SHRUB_PACKAGE = SHRUB_SITE + "editor/firmware/SHRUB.fwsc"
         const val HUB_CATALOG = HUB + "catalog.json"
         const val EMU_BASE = "https://joakimeriksson.github.io/fm1-emu/"
         private const val HUB_FILE = "hub.json"

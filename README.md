@@ -31,8 +31,9 @@ Inclusi nell'APK (`app/bundled.json`, scaricati in build dagli autori e verifica
 10 firmware più installati sul Hub al 17/12/2026 (SLOOP, JIANT FM, Skiff, Felucca, AMB-1, FMini-1,
 OberVave, Mutable Dreams, X0X, CoralFlower) più InfeKt; per l'SMK-37 Erik37 e Snoop37 di
 genkigenki. Il firmware originale SMK-37 Pro 016 di M-VAVE ha una licenza proprietaria e non è
-nell'APK: l'app lo scarica una volta dal server di M-VAVE (verificato con SHA-256). Licenze e sorgenti in
-`app/src/main/assets/licenses/FIRMWARE.txt`.
+nell'APK: l'app lo scarica una volta dal server di M-VAVE (verificato con SHA-256). SHRUB di Xfer Records
+(shrub.audio, gratuito ma con tutti i diritti riservati) è in libreria ma non nell'APK: l'app lo scarica
+dal sito dell'autore quando lo scegli. Licenze e sorgenti in `app/src/main/assets/licenses/FIRMWARE.txt`.
 
 Prossime fasi: MIDI USB/Bluetooth,
 export/import dei salvataggi `.fm1save` e banchi DX7 `.syx`, rifiniture SMK-37.
