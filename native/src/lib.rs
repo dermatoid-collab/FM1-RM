@@ -395,6 +395,12 @@ pub extern "system" fn Java_it_fm1rm_Native_setTheme<'l>(_env: JNIEnv<'l>, _c: J
     with_ui(|u| u.set_theme(id.max(0) as usize));
 }
 
+/// The FM-1's keyboard: 0 its own pill keys, 1 piano keys (as the SMK-37's), the same notes.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_setKeyStyle<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, style: jint) {
+    with_ui(|u| u.set_key_style(style.clamp(0, 1) as u8));
+}
+
 #[no_mangle]
 pub extern "system" fn Java_it_fm1rm_Native_themeCount<'l>(_env: JNIEnv<'l>, _c: JClass<'l>) -> jint {
     panel::THEMES.len() as jint

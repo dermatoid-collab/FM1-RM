@@ -50,6 +50,8 @@ banchi DX7 `.syx`, rifiniture SMK-37.
   di PRESETS a tocco, tenuti premuti scorrono), con OCT− / OCT+ spostati sotto; sullo **schermo**
   scorri in su/giù per cambiare preset, a destra/sinistra per SELECT; nella fascia bassa dello schermo
   (dove molti firmware mostrano i parametri delle manopole) su/giù gira KNOB1–4, quella della colonna toccata.
+- FM-1, ☰ → Tastiera: i tasti originali a pillola oppure una tastiera a pianoforte come quella
+  dell'SMK-37 (tasti bianchi e neri contigui, più grandi), con le stesse 27 note F3–G5: vale per ogni firmware.
 - Riga di stato: velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
   di emulazione, buffer audio, underrun.
 - L'emulazione si ferma quando l'app va in background e riparte (dalla flash salvata) quando torna

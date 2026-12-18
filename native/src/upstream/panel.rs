@@ -5,7 +5,8 @@
 //! pill keys (F3..G5) across the bottom.
 //!
 //! FM1-RM changes (marked "FM1-RM"): PRESET -/+ step buttons where OCT-/OCT+ were, and the OCT
-//! buttons in a tray of their own below them; the screen reported by `hit` as `Ctl::Lcd`.
+//! buttons in a tray of their own below them; the screen reported by `hit` as `Ctl::Lcd`; a
+//! second keyboard to choose (`set_key_style`): piano keys as the SMK-37's, the same 27 notes.
 
 pub const W: usize = 1280;
 pub const H: usize = 820;
@@ -153,8 +154,25 @@ pub fn buttons() -> Vec<(&'static str, u8, usize, usize, usize, usize)> {
     v
 }
 
+/// FM1-RM: the keyboard drawn and touched: 0 the FM-1's pills, 1 piano keys (as the SMK-37's).
+static KEY_STYLE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_key_style(style: u8) {
+    KEY_STYLE.store(style.min(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn key_style() -> u8 {
+    KEY_STYLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// FM1-RM: the piano keyboard's bed (x, y, w, h), inside the keyboard tray.
+const PIANO: (usize, usize, usize, usize) = (46, 572, 1188, 216);
+
 /// Note keys: (matrix id, x, y, w, h, black).
 pub fn keys() -> Vec<(u8, usize, usize, usize, usize, bool)> {
+    if key_style() == 1 {
+        return piano_keys();
+    }
     let (kw, gap, x0) = (62usize, 11usize, 61usize);
     let mut v = Vec::new();
     // F3..G5: the white keys are F G A B C D E F G A B C D E F G
@@ -167,6 +185,25 @@ pub fn keys() -> Vec<(u8, usize, usize, usize, usize, bool)> {
     for (n, after) in blacks {
         let cx = x0 + (after + 1) * (kw + gap) - gap / 2;
         v.push((14 + n, cx - kw / 2, 574, kw, 94, true));
+    }
+    v
+}
+
+/// FM1-RM: F3..G5 as piano keys: 16 whites side by side across the tray, the blacks over them.
+fn piano_keys() -> Vec<(u8, usize, usize, usize, usize, bool)> {
+    let (x0, y0, w, h) = PIANO;
+    let kw = w as f32 / 16.0;
+    let mut v = Vec::new();
+    let whites = [0u8, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26];
+    for (i, n) in whites.iter().enumerate() {
+        let x = x0 as f32 + i as f32 * kw;
+        v.push((14 + n, x.round() as usize + 1, y0, (kw - 2.0).round() as usize, h, false));
+    }
+    let blacks = [(1u8, 0usize), (3, 1), (5, 2), (8, 4), (10, 5), (13, 7), (15, 8), (17, 9), (20, 11), (22, 12), (25, 14)];
+    let bw = (kw * 0.6).round() as usize;
+    for (n, after) in blacks {
+        let cx = x0 as f32 + (after + 1) as f32 * kw;
+        v.push((14 + n, (cx - bw as f32 / 2.0).round() as usize, y0, bw, h * 60 / 100, true));
     }
     v
 }
@@ -365,8 +402,14 @@ pub fn base(theme: &Theme) -> Vec<u32> {
     for &(_, _, _, x, y, w, h) in STEPS.iter() {
         rrect(&mut b, x as f32 + 1.0, y as f32 + 3.0, w as f32, h as f32, 9.0, 0x1c1d20, 0x1c1d20);
     }
-    for (_, x, y, w, h, _) in keys() {
-        rrect(&mut b, x as f32 + 1.0, y as f32 + 4.0, w as f32, h as f32, w as f32 / 2.0, 0x1a1a1c, 0x1a1a1c);
+    if key_style() == 1 {
+        // FM1-RM: the piano's dark bed
+        let (x, y, w, h) = PIANO;
+        rrect(&mut b, x as f32 - 4.0, y as f32 - 4.0, w as f32 + 8.0, h as f32 + 10.0, 8.0, 0x0b0b0c, 0x121214);
+    } else {
+        for (_, x, y, w, h, _) in keys() {
+            rrect(&mut b, x as f32 + 1.0, y as f32 + 4.0, w as f32, h as f32, w as f32 / 2.0, 0x1a1a1c, 0x1a1a1c);
+        }
     }
     b
 }
@@ -451,6 +494,10 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State, theme: &Theme) {
         rrect(buf, x as f32, y as f32 + off, w as f32, h as f32, 9.0, theme.btn_top, theme.btn_bot);
         text(buf, (x + w / 2) as f32, (y + h / 2) as f32 - 7.0 + off, name, 2, theme.btn_ink);
     }
+    if key_style() == 1 {
+        piano(buf, st);
+        return;
+    }
     // note keys: pills with a ridge; pressed and lit keys glow
     for (id, x, y, w, h, _) in keys() {
         let down = st.down[id as usize];
@@ -460,6 +507,36 @@ pub fn draw(buf: &mut [u32], base: &[u32], st: &State, theme: &Theme) {
         rrect(buf, x as f32, y as f32 + off, w as f32, h as f32, w as f32 / 2.0, mix(theme.key_top, AMBER, heat), mix(theme.key_bot, AMBER, heat * 0.8));
         let line = mix(theme.key_line, 0xffe2b0, if down { 1.0 } else { led });
         rrect(buf, (x + w / 2) as f32 - 2.5, y as f32 + 18.0 + off, 5.0, h as f32 - 36.0, 2.5, line, line);
+    }
+}
+
+/// FM1-RM: the piano keys, drawn as the SMK-37's (panel_smk.rs): light whites with a front lip,
+/// glossy blacks over them; held keys sink, lit ones (the firmware's key LEDs) glow amber.
+fn piano(buf: &mut [u32], st: &State) {
+    let mut ks = keys();
+    ks.sort_by_key(|k| k.5);
+    for (id, x, y, w, h, black) in ks {
+        let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
+        let down = st.down[id as usize];
+        let led = bright(st.leds[id as usize]) * 0.5;
+        if black {
+            rrect(buf, x + 3.0, y, w, h + 8.0, 4.0, 0x030303, 0x050506);
+            let (top, bot) = if down { (0x101113, 0x1d1e21) } else { (0x16171a, 0x2e3035) };
+            let hh = if down { h - 2.0 } else { h - 16.0 };
+            rrect(buf, x, y, w, h, 4.0, mix(top, AMBER, led), mix(bot, AMBER, led));
+            rrect(buf, x + 4.0, y, w - 8.0, hh, 3.0, mix(0x0e0f11, AMBER, led), mix(if down { 0x15161a } else { 0x1b1c20 }, AMBER, led));
+            if !down {
+                rrect(buf, x + 8.0, y + 6.0, 3.0, hh - 14.0, 1.5, 0x34363c, 0x26282c);
+            }
+        } else {
+            let (top, bot) = if down { (0xbcbdc0, 0xcfd0d3) } else { (0xd9dadd, 0xeeeff1) };
+            let lip = if down { 6.0 } else { 14.0 };
+            rrect(buf, x, y, w, h, 5.0, mix(top, AMBER, led), mix(bot, AMBER, led));
+            rrect(buf, x, y + h - lip, w, lip, 5.0, 0xc3c4c8, 0xa9aaae);
+            if down {
+                rrect(buf, x, y, w, 10.0, 2.0, 0x8e8f93, 0xbcbdc0);
+            }
+        }
     }
 }
 

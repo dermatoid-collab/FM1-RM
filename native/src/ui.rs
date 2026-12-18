@@ -116,6 +116,15 @@ impl Ui {
         }
     }
 
+    /// The FM-1's keyboard: 0 its pills, 1 piano keys (panel::set_key_style).
+    pub fn set_key_style(&mut self, style: u8) {
+        if style != panel::key_style() {
+            panel::set_key_style(style);
+            self.base = Vec::new();
+            self.dirty = true;
+        }
+    }
+
     pub fn pot(&self) -> u16 {
         self.pot
     }
@@ -469,5 +478,26 @@ mod tests {
         u.moved(4, kx, ky - 40.0, &mut out, &mut vel);
         u.up(4, &mut out);
         assert_eq!(encs(&out), vec![(4, 1), (4, 1), (4, 1)]);
+    }
+
+    #[test]
+    fn piano_keys_play_the_same_notes() {
+        let keys = |out: &[Action]| -> Vec<(u8, bool)> {
+            out.iter().filter_map(|a| match a { Action::Key { id, down } => Some((*id, *down)), _ => None }).collect()
+        };
+        let (mut u, mut out, mut vel) = (Ui::new(), Vec::new(), None);
+        u.set_key_style(1);
+        let ks = panel::keys();
+        assert_eq!(ks.len(), 27);
+        // every key, touched in its middle (a white one low, below the blacks), is its own note
+        for &(id, x, y, w, h, black) in &ks {
+            let ty = if black { y + h / 2 } else { y + h * 85 / 100 };
+            u.down(9, (x + w / 2) as f32, ty as f32, &mut out, &mut vel);
+            u.up(9, &mut out);
+            assert_eq!(keys(&out), vec![(id, true), (id, false)], "key {id}");
+            out.clear();
+        }
+        u.set_key_style(0);
+        assert_eq!(panel::key_style(), 0);
     }
 }

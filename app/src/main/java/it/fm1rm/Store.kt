@@ -197,6 +197,11 @@ class Store(private val context: Context) {
         get() = prefs.getInt("theme", 0)
         set(v) = prefs.edit().putInt("theme", v).apply()
 
+    /** The FM-1's keyboard: 0 the original pills, 1 piano keys. */
+    var keyStyle: Int
+        get() = prefs.getInt("key_style", 0)
+        set(v) = prefs.edit().putInt("key_style", v).apply()
+
     var showStatus: Boolean
         get() = prefs.getBoolean("show_status", true)
         set(v) = prefs.edit().putBoolean("show_status", v).apply()

@@ -121,6 +121,7 @@ class MainActivity : Activity() {
 
         setContentView(root)
         Native.setTheme(store.theme)
+        Native.setKeyStyle(store.keyStyle)
         hideSystemBars()
     }
 
@@ -292,6 +293,10 @@ class MainActivity : Activity() {
                 sub.add(1, 100 + i, i, Native.themeName(i)).isChecked = i == store.theme
             }
             sub.setGroupCheckable(1, true, true)
+            val keys = m.addSubMenu(0, 50, 3, "Tastiera")
+            keys.add(2, 51, 0, "Originale FM-1 (tasti a pillola)").isChecked = store.keyStyle == 0
+            keys.add(2, 52, 1, "Pianoforte (come l'SMK-37)").isChecked = store.keyStyle == 1
+            keys.setGroupCheckable(2, true, true)
         }
         if (InfeKt.isInfekt(running)) {
             val sub = m.addSubMenu(0, 9, 3, "Suoni InfeKt")
@@ -326,6 +331,10 @@ class MainActivity : Activity() {
                 22 -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(InfeKt.SITE)))
                 30 -> openEditor(WebEditor.SHRUB_EDITOR)
                 31 -> askEditorUrl()
+                51, 52 -> {
+                    store.keyStyle = item.itemId - 51
+                    Native.setKeyStyle(store.keyStyle)
+                }
                 41 -> saveSnapshot()
                 42 -> listSnapshots()
                 43 -> openPicker(REQ_SNAP_IMPORT)

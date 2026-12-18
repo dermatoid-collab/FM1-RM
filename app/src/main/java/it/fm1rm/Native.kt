@@ -56,6 +56,8 @@ object Native {
     @JvmStatic external fun infektInstall(pkg: ByteArray, saved: ByteArray?, jobs: ByteArray, mhz: Int, flashPart: Int, jit: Boolean): ByteArray
 
     @JvmStatic external fun status(): String
+    /** The FM-1's keyboard: 0 its own pill keys, 1 piano keys (as the SMK-37's), the same notes. */
+    @JvmStatic external fun setKeyStyle(style: Int)
     @JvmStatic external fun setTheme(id: Int)
     @JvmStatic external fun themeCount(): Int
     @JvmStatic external fun themeName(id: Int): String
