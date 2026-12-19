@@ -76,6 +76,9 @@ class Store(private val context: Context) {
      * The packages kept on the phone itself (downloaded from the library, opened from a file or
      * restored from a backup): all but those the APK carries and M-VAVE's V15.
      */
+    /** True when [fw] comes with the app (carried in the APK, or M-VAVE's V15). */
+    fun inApp(fw: Firmware): Boolean = fw.asset != null || fw.key == prefs.getString("stock_key", null)
+
     fun stored(): List<Firmware> {
         val stock = prefs.getString("stock_key", null)
         return all().filter { it.asset == null && it.key != stock }

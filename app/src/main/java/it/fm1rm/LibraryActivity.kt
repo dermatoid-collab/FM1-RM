@@ -156,14 +156,14 @@ class LibraryActivity : Activity() {
 
     private fun rebuild() {
         rows = if (tab == 2) {
-            store.stored().filter { q -> query.isBlank() || q.name.contains(query, true) }.map { Row(null, it) }
+            store.stock()
+            store.all().filter { q -> query.isBlank() || q.name.contains(query, true) }.map { Row(null, it) }
         } else {
             entries[tab].orEmpty().filter { it.matches(query) }.map { Row(it, store.forCatalog(it.key)) }
         }
-        val all = if (tab == 2) store.stored().size else entries[tab]?.size ?: 0
+        val all = if (tab == 2) store.all().size else entries[tab]?.size ?: 0
         info.text = when {
-            tab == 2 && all == 0 -> "Nessun firmware tenuto sul telefono: quelli scaricati dalla libreria, aperti da file o ripristinati da un backup compaiono qui. Quelli inclusi nell'app sono nelle schede FM-1 e SMK-37."
-            tab == 2 -> "$all firmware sul telefono (scaricati, da file o ripristinati) · Backup salva tutto in una cartella, Ripristina lo rimette"
+            tab == 2 -> "$all firmware: inclusi nell'app, scaricati, da file o ripristinati · Backup salva tutto in una cartella, Ripristina lo rimette"
             entries[tab] == null -> "Scarico il catalogo…"
             else -> {
                 // (the Hub's licence asks for its name and address where its list is shown)
@@ -203,12 +203,14 @@ class LibraryActivity : Activity() {
         if (e == null && fw != null) {
             AlertDialog.Builder(this)
                 .setTitle(fw.name + if (fw.version.isNotEmpty()) " ${fw.version}" else "")
-                .setMessage((if (fw.board == 1) "SMK-37" else "FM-1") +
-                    (if (fw.catalog != null) " · scaricato dalla libreria" else " · da file o da un backup") +
-                    "\n\n\"Salva in cartella\" ne mette una copia (.fwsc) dove vuoi tu.")
+                .setMessage((if (fw.board == 1) "SMK-37" else "FM-1") + " · " + origin(fw) +
+                    if (store.inApp(fw)) "" else "\n\n\"Salva in cartella\" ne mette una copia (.fwsc) dove vuoi tu.")
                 .setPositiveButton("Suona") { _, _ -> play(fw) }
                 .apply { if (fw.asset == null) setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) } }
-                .setNegativeButton("Salva in cartella") { _, _ -> saveOne(fw) }
+                .apply {
+                    if (store.inApp(fw)) setNegativeButton("Chiudi", null)
+                    else setNegativeButton("Salva in cartella") { _, _ -> saveOne(fw) }
+                }
                 .show()
             return
         }
@@ -237,7 +239,7 @@ class LibraryActivity : Activity() {
         when {
             fw != null -> {
                 d.setPositiveButton("Suona") { _, _ -> play(fw) }
-                if (fw.asset == null) d.setNegativeButton("Salva in cartella") { _, _ -> saveOne(fw) }
+                if (!store.inApp(fw)) d.setNegativeButton("Salva in cartella") { _, _ -> saveOne(fw) }
                 if (fw.asset == null) d.setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) }
                 else if (site.isNotEmpty()) d.setNeutralButton("Pagina dell'autore") { _, _ -> browse(site) }
             }
@@ -317,6 +319,13 @@ class LibraryActivity : Activity() {
                 }
             }
         }
+    }
+
+    /** Where a firmware on the phone came from. */
+    private fun origin(fw: Store.Firmware) = when {
+        store.inApp(fw) -> "incluso nell'app"
+        fw.catalog != null -> "scaricato dalla libreria"
+        else -> "da file o da un backup"
     }
 
     // ---------------------------------------------------------------- saving and backups
@@ -489,7 +498,7 @@ class LibraryActivity : Activity() {
             } else {
                 val fw = r.fw!!
                 title.text = fw.name + if (fw.version.isNotEmpty()) "  ${fw.version}" else ""
-                sub.text = (if (fw.board == 1) "SMK-37" else "FM-1") + if (fw.catalog == null) " · da file / backup" else " · dalla libreria"
+                sub.text = (if (fw.board == 1) "SMK-37" else "FM-1") + " · " + origin(fw)
                 about.visibility = View.GONE
                 badge.text = if (store.current?.key == fw.key) "▶ in uso" else ""
                 val entry = fw.catalog?.let { c -> entries.flatMap { it.orEmpty() }.firstOrNull { it.key == c } }

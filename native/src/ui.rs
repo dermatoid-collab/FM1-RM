@@ -34,6 +34,10 @@ const ENC_PRESETS: i32 = 1;
 
 /// `Ptr::grab` of the FM-1's pitch and mod sliders (wheels.rs).
 const WHEEL_GRAB: i32 = 700;
+/// The pitch slider let go glides back to the centre: its bend falls by e every SPRING_TAU,
+/// gone (back to the centre exactly) under SPRING_END (about 0.2 s from a full bend).
+const SPRING_TAU: f32 = 0.045;
+const SPRING_END: f32 = 0.012;
 
 const NKEY: i32 = 37;
 /// Panel pixels of drag per encoder click (the page's 12, a little finer for a finger).
@@ -96,6 +100,8 @@ pub struct Ui {
     mod_cc: u8,
     sent: (u16, u8),
     wheel_held: [bool; 2],
+    /// the pitch slider let go: springing back to the centre, last moved then
+    spring: Option<Instant>,
     /// the FM-1's step buttons held, and when each steps next
     steps: [Option<Instant>; 2],
     /// FM-1 HOLD: on, and the note keys it keeps held (each once in `holds`)
@@ -131,6 +137,7 @@ impl Ui {
             mod_cc: 1,
             sent: (8192, 0),
             wheel_held: [false; 2],
+            spring: None,
             steps: [None; 2],
             hold: false,
             latched: Vec::new(),
@@ -146,6 +153,7 @@ impl Ui {
         self.pitch = 0.0;
         self.sent.0 = 8192;
         self.wheel_held = [false; 2];
+        self.spring = None;
         self.holds = [0; 64];
         self.down = [false; 64];
         self.pointers.clear();
@@ -440,8 +448,11 @@ impl Ui {
         if self.board == 0 {
             if let Some(i) = wheels::hit(x, y) {
                 self.wheel_held[i] = true;
+                if i == 0 {
+                    self.spring = None;
+                }
                 self.dirty = true;
-                let p = Ptr { grab: WHEEL_GRAB + i as i32, last_x: x, last_y: y, acc: self.modv, held: -1, start: (x, y), axis: 0, circ: false, angle: 0.0 };
+                let p = Ptr { grab: WHEEL_GRAB + i as i32, last_x: x, last_y: y, acc: if i == 0 { self.pitch } else { self.modv }, held: -1, start: (x, y), axis: 0, circ: false, angle: 0.0 };
                 self.pointers.insert(id, p);
                 return;
             }
@@ -501,8 +512,9 @@ impl Ui {
                 self.press(p.held, out);
             }
         } else if self.board == 0 && p.grab == WHEEL_GRAB {
-            // pitch: the drag from where the finger went down bends, up is sharp
-            self.pitch = ((p.start.1 - y) / wheels::PITCH_SPAN).clamp(-1.0, 1.0);
+            // pitch: the drag from where the finger went down bends, up is sharp (from where it
+            // was: caught on its way back, it goes on from there)
+            self.pitch = (p.acc + (p.start.1 - y) / wheels::PITCH_SPAN).clamp(-1.0, 1.0);
             self.send_wheels(out);
         } else if self.board == 0 && p.grab == WHEEL_GRAB + 1 {
             // mod: the drag moves it from where it was
@@ -637,6 +649,21 @@ impl Ui {
     /// Time passing (every frame): a held step button repeats.
     pub fn tick(&mut self, out: &mut Vec<Action>) {
         let now = Instant::now();
+        if let Some(last) = self.spring {
+            if self.wheel_held[0] {
+                self.spring = None;
+            } else {
+                let dt = now.duration_since(last).as_secs_f32().min(0.1);
+                self.pitch *= (-dt / SPRING_TAU).exp();
+                if self.pitch.abs() < SPRING_END {
+                    self.pitch = 0.0;
+                    self.spring = None;
+                } else {
+                    self.spring = Some(now);
+                }
+                self.send_wheels(out);
+            }
+        }
         for i in 0..self.steps.len() {
             if let Some(due) = self.steps[i] {
                 if now >= due {
@@ -652,10 +679,11 @@ impl Ui {
         if self.board == 0 && (WHEEL_GRAB..WHEEL_GRAB + 2).contains(&p.grab) {
             let i = (p.grab - WHEEL_GRAB) as usize;
             self.wheel_held[i] = false;
-            if i == 0 {
-                self.pitch = 0.0; // the pitch wheel springs back
+            if i == 0 && self.pitch != 0.0 {
+                self.spring = Some(Instant::now()); // the pitch wheel springs back (tick)
+            } else {
+                self.send_wheels(out);
             }
-            self.send_wheels(out);
         }
         if self.board == 0 && (STEP_GRAB..STEP_GRAB + 2).contains(&p.grab) {
             self.steps[(p.grab - STEP_GRAB) as usize] = None;
@@ -680,6 +708,12 @@ impl Ui {
         }
         self.release_latched(out);
         self.hold = false;
+        // (no ticks in the background: the pitch slider back at once)
+        if self.board == 0 && self.pitch != 0.0 {
+            self.pitch = 0.0;
+            self.spring = None;
+            self.send_wheels(out);
+        }
         self.dirty = true;
     }
 }
@@ -798,8 +832,23 @@ mod tests {
         u.down(1, x, 440.0, &mut out, &mut vel);
         u.moved(1, x, 440.0 - wheels::PITCH_SPAN * 2.0, &mut out, &mut vel);
         assert_eq!(midi(&mut out), vec![0xe0, 0x7f, 0x7f]);
+        // let go: it glides back to the centre in a few ticks, each bend smaller, ending there
         u.up(1, &mut out);
-        assert_eq!(midi(&mut out), vec![0xe0, 0x00, 0x40]);
+        assert!(midi(&mut out).is_empty());
+        let mut bends = Vec::new();
+        let t0 = Instant::now();
+        while u.spring.is_some() && t0.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(16));
+            u.tick(&mut out);
+            let m = midi(&mut out);
+            if m.len() == 3 {
+                bends.push(m[1] as u16 | (m[2] as u16) << 7);
+            }
+        }
+        assert!(bends.len() >= 4, "{bends:?}");
+        assert!(bends.windows(2).all(|w| w[1] < w[0]), "{bends:?}");
+        assert_eq!(*bends.last().unwrap(), 8192);
+        assert!(t0.elapsed() < Duration::from_millis(400));
         // the mod slider, half way up: CC 1 64; then on CC 74 the next move sends there
         let x = -(wheels::STRIP as f32) + 145.0;
         u.down(2, x, 600.0, &mut out, &mut vel);
