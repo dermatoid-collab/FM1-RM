@@ -395,6 +395,12 @@ pub extern "system" fn Java_it_fm1rm_Native_setTheme<'l>(_env: JNIEnv<'l>, _c: J
     with_ui(|u| u.set_theme(id.max(0) as usize));
 }
 
+/// How a finger turns the knobs: 0 auto (cap up / down, ring around), 1 up / down, 2 around.
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_setKnobMode<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, mode: jint) {
+    with_ui(|u| u.set_knob_mode(mode.clamp(0, 2) as u8));
+}
+
 /// The FM-1's keyboard: 0 its own pill keys, 1 piano keys (as the SMK-37's), the same notes.
 #[no_mangle]
 pub extern "system" fn Java_it_fm1rm_Native_setKeyStyle<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, style: jint) {

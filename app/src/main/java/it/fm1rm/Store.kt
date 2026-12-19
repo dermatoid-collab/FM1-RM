@@ -229,6 +229,11 @@ class Store(private val context: Context) {
         get() = prefs.getInt("key_style", 0)
         set(v) = prefs.edit().putInt("key_style", v).apply()
 
+    /** How a finger turns the knobs: 0 auto, 1 up / down only, 2 around the centre only. */
+    var knobMode: Int
+        get() = prefs.getInt("knob_mode", 0)
+        set(v) = prefs.edit().putInt("knob_mode", v).apply()
+
     var showStatus: Boolean
         get() = prefs.getBoolean("show_status", true)
         set(v) = prefs.edit().putBoolean("show_status", v).apply()

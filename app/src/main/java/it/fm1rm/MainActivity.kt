@@ -122,6 +122,7 @@ class MainActivity : Activity() {
         setContentView(root)
         Native.setTheme(store.theme)
         Native.setKeyStyle(store.keyStyle)
+        Native.setKnobMode(store.knobMode)
         hideSystemBars()
     }
 
@@ -298,6 +299,11 @@ class MainActivity : Activity() {
             keys.add(2, 52, 1, "Pianoforte (come l'SMK-37)").isChecked = store.keyStyle == 1
             keys.setGroupCheckable(2, true, true)
         }
+        val knobs = m.addSubMenu(0, 55, 3, "Manopole")
+        knobs.add(3, 56, 0, "Automatico: centro su/giù, bordo ruotando").isChecked = store.knobMode == 0
+        knobs.add(3, 57, 1, "Solo su/giù").isChecked = store.knobMode == 1
+        knobs.add(3, 58, 2, "Solo ruotando attorno").isChecked = store.knobMode == 2
+        knobs.setGroupCheckable(3, true, true)
         if (InfeKt.isInfekt(running)) {
             val sub = m.addSubMenu(0, 9, 3, "Suoni InfeKt")
             sub.add(0, 20, 0, "Installa banchi di fabbrica A e B e wavetable" + if (infekt.haveZip()) "" else " (scarica dal sito InfeKt)")
@@ -334,6 +340,10 @@ class MainActivity : Activity() {
                 51, 52 -> {
                     store.keyStyle = item.itemId - 51
                     Native.setKeyStyle(store.keyStyle)
+                }
+                56, 57, 58 -> {
+                    store.knobMode = item.itemId - 56
+                    Native.setKnobMode(store.knobMode)
                 }
                 41 -> saveSnapshot()
                 42 -> listSnapshots()

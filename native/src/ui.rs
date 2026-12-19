@@ -47,6 +47,24 @@ struct Ptr {
     /// (0 not yet, 1 up / down, 2 left / right)
     start: (f32, f32),
     axis: u8,
+    /// a knob turned around its centre (EMU-RM's ring gesture), and the finger's last angle
+    circ: bool,
+    angle: f32,
+}
+
+/// Knob gestures, as EMU-RM's: 0 auto (the cap drags up / down, the ring around it turns the
+/// knob around its centre), 1 up / down only, 2 around the centre only.
+pub const KNOB_AUTO: u8 = 0;
+pub const KNOB_VERTICAL: u8 = 1;
+pub const KNOB_CIRCULAR: u8 = 2;
+/// the ring that turns a knob around its centre reaches this many radii out
+const RING: f32 = 1.8;
+/// an encoder click every this many degrees around its centre (as drawn)
+const DEG_PER_CLICK: f32 = 18.0;
+
+/// Angle of (x, y) around (cx, cy), in degrees clockwise from up.
+fn angle_of(cx: f32, cy: f32, x: f32, y: f32) -> f32 {
+    (x - cx).atan2(cy - y).to_degrees()
 }
 
 pub struct Ui {
@@ -65,6 +83,7 @@ pub struct Ui {
     pot: u16,
     analog: [u16; 23],
     pointers: HashMap<i32, Ptr>,
+    knob_mode: u8,
     /// the FM-1's step buttons held, and when each steps next
     steps: [Option<Instant>; 2],
     /// FM-1 HOLD: on, and the note keys it keeps held (each once in `holds`)
@@ -92,6 +111,7 @@ impl Ui {
             pot: 900,
             analog: [0; 23],
             pointers: HashMap::new(),
+            knob_mode: KNOB_AUTO,
             steps: [None; 2],
             hold: false,
             latched: Vec::new(),
@@ -123,6 +143,38 @@ impl Ui {
             self.base = Vec::new();
             self.dirty = true;
         }
+    }
+
+    /// How a finger turns the knobs: KNOB_AUTO, KNOB_VERTICAL or KNOB_CIRCULAR.
+    pub fn set_knob_mode(&mut self, mode: u8) {
+        self.knob_mode = mode.min(KNOB_CIRCULAR);
+    }
+
+    /// The knob a grab holds, as (centre x, centre y, radius): the encoders, and the FM-1's pot.
+    fn dial(&self, grab: i32) -> Option<(f32, f32, f32)> {
+        if grab < 0 {
+            return None;
+        }
+        if self.board == 1 {
+            return panel_smk::encs().get(grab as usize).copied();
+        }
+        if grab == 7 {
+            return Some(panel::POT);
+        }
+        panel::ENCS.get(grab as usize).map(|e| (e.2, e.3, e.4))
+    }
+
+    fn is_knob(&self, grab: i32) -> bool {
+        grab >= 0 && grab < 8
+    }
+
+    /// A finger on no control, in the ring around a knob: that knob (the nearest).
+    fn ring_hit(&self, x: f32, y: f32) -> Option<i32> {
+        (0..8)
+            .filter_map(|g| self.dial(g).map(|(cx, cy, r)| (g, (x - cx).hypot(y - cy), r)))
+            .filter(|&(_, d, r)| d <= r * RING)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(g, _, _)| g)
     }
 
     /// The FM-1's keyboard: 0 its pills, 1 piano keys (panel::set_key_style).
@@ -314,8 +366,17 @@ impl Ui {
 
     /// A finger down at panel coordinates. Returns the SMK-37 velocity to set first, if any.
     pub fn down(&mut self, id: i32, x: f32, y: f32, out: &mut Vec<Action>, vel: &mut Option<u32>) {
-        let (grab, hy) = self.hit(x, y);
-        let mut p = Ptr { grab, last_x: x, last_y: y, acc: 0.0, held: -1, start: (x, y), axis: 0 };
+        let (mut grab, hy) = self.hit(x, y);
+        // the knobs, as EMU-RM's: on the cap a drag, on the ring around it a turn about its centre
+        let mut circ = self.knob_mode == KNOB_CIRCULAR && self.is_knob(grab);
+        if grab < 0 && self.knob_mode != KNOB_VERTICAL {
+            if let Some(g) = self.ring_hit(x, y) {
+                grab = g;
+                circ = true;
+            }
+        }
+        let angle = self.dial(grab).filter(|_| circ).map_or(0.0, |(cx, cy, _)| angle_of(cx, cy, x, y));
+        let mut p = Ptr { grab, last_x: x, last_y: y, acc: 0.0, held: -1, start: (x, y), axis: 0, circ, angle };
         if (100..200).contains(&grab) {
             p.held = grab - 100;
             if self.board == 1 && p.held < NKEY {
@@ -363,8 +424,11 @@ impl Ui {
             self.swipe(&mut p, x, y, out);
         } else if self.board == 1 && p.grab >= 300 {
             self.slide(p.grab, y, out);
+        } else if p.circ {
+            self.turn_around(&mut p, x, y, out);
         } else if p.grab >= 0 && p.grab < if self.board == 1 { 8 } else { 7 } {
-            p.acc += p.last_y - y;
+            // up or right turns clockwise
+            p.acc += (p.last_y - y) + (x - p.last_x);
             while p.acc >= DRAG_PER_CLICK {
                 p.acc -= DRAG_PER_CLICK;
                 self.turn(p.grab, 1, out);
@@ -374,12 +438,43 @@ impl Ui {
                 self.turn(p.grab, -1, out);
             }
         } else if self.board == 0 && p.grab == 7 {
-            let v = self.pot as f32 + (p.last_y - y) * 4.0;
+            let v = self.pot as f32 + ((p.last_y - y) + (x - p.last_x)) * 4.0;
             self.set_pot(v, out);
         }
         p.last_x = x;
         p.last_y = y;
         self.pointers.insert(id, p);
+    }
+
+    /// A finger turning a knob around its centre: the angle it sweeps turns the knob as much
+    /// (an encoder a click every DEG_PER_CLICK, the pot its 270 degrees end to end).
+    fn turn_around(&mut self, p: &mut Ptr, x: f32, y: f32, out: &mut Vec<Action>) {
+        let Some((cx, cy, r)) = self.dial(p.grab) else { return };
+        if (x - cx).hypot(y - cy) <= (r * 0.2).max(6.0) {
+            return; // too close to the centre the angle is noise
+        }
+        let a = angle_of(cx, cy, x, y);
+        let mut d = a - p.angle;
+        if d > 180.0 {
+            d -= 360.0;
+        } else if d < -180.0 {
+            d += 360.0;
+        }
+        p.angle = a;
+        if self.board == 0 && p.grab == 7 {
+            let v = self.pot as f32 + d * 1023.0 / 270.0;
+            self.set_pot(v, out);
+            return;
+        }
+        p.acc += d;
+        while p.acc >= DEG_PER_CLICK {
+            p.acc -= DEG_PER_CLICK;
+            self.turn(p.grab, 1, out);
+        }
+        while p.acc <= -DEG_PER_CLICK {
+            p.acc += DEG_PER_CLICK;
+            self.turn(p.grab, -1, out);
+        }
     }
 
     /// A finger swiping the FM-1's screen: once it has gone LCD_LOCK one way, up / down turns
@@ -530,6 +625,70 @@ mod tests {
         u.moved(4, kx, ky - 40.0, &mut out, &mut vel);
         u.up(4, &mut out);
         assert_eq!(encs(&out), vec![(4, 1), (4, 1), (4, 1)]);
+    }
+
+    #[test]
+    fn knobs_turn_around_their_centre() {
+        let (mut u, mut out, mut vel) = (Ui::new(), Vec::new(), None);
+        let (_, enc, cx, cy, r) = panel::ENCS[3]; // KNOB1
+        let at = |deg: f32, d: f32| (cx + d * deg.to_radians().sin(), cy - d * deg.to_radians().cos());
+        // the ring, a quarter turn clockwise in small steps: 90 / 18 = 5 clicks up
+        let (x, y) = at(0.0, r * 1.5);
+        assert!(u.hit(x, y).0 < 0, "the ring is off every control");
+        u.down(1, x, y, &mut out, &mut vel);
+        for k in 1..=30 {
+            let (x, y) = at(3.0 * k as f32, r * 1.5);
+            u.moved(1, x, y, &mut out, &mut vel);
+        }
+        u.up(1, &mut out);
+        assert_eq!(encs(&out), vec![(enc, 1); 5]);
+        out.clear();
+        // back across the top (through +-180 never), a half turn the other way: 10 down
+        u.down(2, x, y, &mut out, &mut vel);
+        for k in 1..=60 {
+            let (x, y) = at(-3.0 * k as f32, r * 1.5);
+            u.moved(2, x, y, &mut out, &mut vel);
+        }
+        u.up(2, &mut out);
+        assert_eq!(encs(&out), vec![(enc, -1); 10]);
+        out.clear();
+        // the cap still drags: up 30 = 3 clicks, and so does right
+        u.down(3, cx, cy, &mut out, &mut vel);
+        u.moved(3, cx, cy - 30.0, &mut out, &mut vel);
+        u.moved(3, cx + 20.0, cy - 30.0, &mut out, &mut vel);
+        u.up(3, &mut out);
+        assert_eq!(encs(&out), vec![(enc, 1); 5]);
+        out.clear();
+        // up / down only: the ring is nothing
+        u.set_knob_mode(KNOB_VERTICAL);
+        u.down(4, x, y, &mut out, &mut vel);
+        let (x2, y2) = at(90.0, r * 1.5);
+        u.moved(4, x2, y2, &mut out, &mut vel);
+        u.up(4, &mut out);
+        assert!(out.is_empty());
+        // around the centre only: the cap turns too
+        u.set_knob_mode(KNOB_CIRCULAR);
+        let (x, y) = at(0.0, r * 0.8);
+        u.down(5, x, y, &mut out, &mut vel);
+        let (x, y) = at(36.0, r * 0.8);
+        u.moved(5, x, y, &mut out, &mut vel);
+        u.up(5, &mut out);
+        assert_eq!(encs(&out), vec![(enc, 1); 2]);
+        out.clear();
+        // the MASTER pot: a quarter turn clockwise on its ring is a third of its travel
+        u.set_knob_mode(KNOB_AUTO);
+        let (px, py, pr) = panel::POT;
+        let before = u.pot() as f32;
+        let at = |deg: f32| (px + pr * 1.5 * deg.to_radians().sin(), py - pr * 1.5 * deg.to_radians().cos());
+        let (x, y) = at(180.0);
+        assert!(u.hit(x, y).0 < 0);
+        u.down(6, x, y, &mut out, &mut vel);
+        for k in 1..=9 {
+            let (x, y) = at(180.0 - 10.0 * k as f32);
+            u.moved(6, x, y, &mut out, &mut vel);
+        }
+        u.up(6, &mut out);
+        assert!((before - 1023.0 / 3.0 - u.pot() as f32).abs() < 6.0, "{before} -> {}", u.pot());
     }
 
     /// (the keyboard style is the panel's, process-wide: tests that touch keys take turns)

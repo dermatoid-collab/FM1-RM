@@ -45,7 +45,9 @@ banchi DX7 `.syx`, rifiniture SMK-37.
 - **FM-1 ⇄ SMK-37**, accanto a ☰: passa all'altro strumento, con l'ultimo firmware usato su
   quello (la prima volta: V15 per l'FM-1, il firmware M-VAVE per l'SMK-37).
 - Tasti e pulsanti: tocco (più dita insieme; scorrendo sui tasti si fa glissando).
-  Encoder: trascina in su/giù. MASTER: trascina in su/giù.
+  Encoder e MASTER, come in EMU-RM: sul cappuccio trascina in su/giù (o a destra/sinistra);
+  sul bordo attorno alla manopola ruota il dito attorno al centro (un clic ogni 18°, MASTER
+  da un estremo all'altro in 270°). ☰ → Manopole: automatico, solo su/giù o solo ruotando.
 - FM-1, aggiunte rispetto all'originale: **PRESET− / PRESET+** accanto alle manopole (un passo
   di PRESETS a tocco, tenuti premuti scorrono), con OCT− / OCT+ spostati sotto; sullo **schermo**
   scorri in su/giù per cambiare preset, a destra/sinistra per SELECT; nella fascia bassa dello schermo
