@@ -60,6 +60,8 @@ object Native {
     @JvmStatic external fun setKeyStyle(style: Int)
     /** 0 auto (cap up / down, ring around the knob), 1 up / down only, 2 around the centre only. */
     @JvmStatic external fun setKnobMode(mode: Int)
+    /** FM-1: the controller the mod slider sends (0..119). */
+    @JvmStatic external fun setModCc(cc: Int)
     @JvmStatic external fun setTheme(id: Int)
     @JvmStatic external fun themeCount(): Int
     @JvmStatic external fun themeName(id: Int): String

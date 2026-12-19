@@ -27,7 +27,7 @@ class Store(private val context: Context) {
     private val saves = File(context.filesDir, "saves").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("fm1rm", Context.MODE_PRIVATE)
 
-    private fun keyOf(bytes: ByteArray): String =
+    fun keyOf(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
 
     /** Keep a package (from a file or a download) and return it. */
@@ -71,6 +71,15 @@ class Store(private val context: Context) {
             .map { it.name.substringBeforeLast('.') }.distinct()
             .mapNotNull { get(it) }
             .sortedBy { it.name.lowercase() }
+
+    /**
+     * The packages kept on the phone itself (downloaded from the library, opened from a file or
+     * restored from a backup): all but those the APK carries and M-VAVE's V15.
+     */
+    fun stored(): List<Firmware> {
+        val stock = prefs.getString("stock_key", null)
+        return all().filter { it.asset == null && it.key != stock }
+    }
 
     /**
      * The firmwares the APK carries (assets/bundled/bundled.json): known to the store from the
@@ -162,6 +171,32 @@ class Store(private val context: Context) {
 
     fun deleteSnapshot(s: Snapshot) = s.file.delete()
 
+    /** Every snapshot kept, of every firmware (those deleted from the phone too). */
+    fun allSnapshots(): List<Snapshot> =
+        snapshots.listFiles { f -> f.isDirectory }.orEmpty().flatMap { dir ->
+            dir.listFiles { f -> f.name.endsWith(".fm1save") }.orEmpty()
+                .mapNotNull { f -> runCatching { readSnapshot(f.readBytes()).head.copy(file = f) }.getOrNull() }
+        }
+
+    /**
+     * Keep a snapshot read from a file (a backup's) unless the phone has it already (the same
+     * firmware, name and time). True when it was added.
+     */
+    fun putSnapshot(f: SnapshotFile): Boolean {
+        val dir = File(snapshots, f.head.key)
+        val have = dir.listFiles { x -> x.name.endsWith(".fm1save") }.orEmpty().any { x ->
+            runCatching { readSnapshot(x.readBytes()).head }.getOrNull()?.let { it.created == f.head.created && it.name == f.head.name } == true
+        }
+        if (have) return false
+        dir.mkdirs()
+        var file = File(dir, "${f.head.created}.fm1save")
+        var n = 1
+        while (file.exists()) file = File(dir, "${f.head.created}-${n++}.fm1save")
+        val fw = get(f.head.key) ?: Firmware(f.head.key, f.head.firmware, f.version, f.catalog, f.board)
+        writeAtomic(file, snapshotBytes(fw, f.head.name, f.records, f.head.created))
+        return true
+    }
+
     fun renameSnapshot(s: Snapshot, name: String) {
         val records = readSnapshot(s.file.readBytes()).records
         val fw = get(s.key) ?: Firmware(s.key, s.firmware)
@@ -233,6 +268,11 @@ class Store(private val context: Context) {
     var knobMode: Int
         get() = prefs.getInt("knob_mode", 0)
         set(v) = prefs.edit().putInt("knob_mode", v).apply()
+
+    /** FM-1: the controller (CC) the mod slider sends; 1 the mod wheel. */
+    var modCc: Int
+        get() = prefs.getInt("mod_cc", 1)
+        set(v) = prefs.edit().putInt("mod_cc", v).apply()
 
     var showStatus: Boolean
         get() = prefs.getBoolean("show_status", true)

@@ -57,6 +57,20 @@ banchi DX7 `.syx`, rifiniture SMK-37.
 - FM-1, **HOLD** (sotto PLAY/REC, dell'app): i tasti suonati restano premuti finché non suoni un nuovo
   accordo (per arpeggiatori e pad, con ogni firmware); toccalo di nuovo per spegnerlo. InfeKt ha anche il
   suo HOLD dell'arpeggiatore: REC nella pagina HOME.
+- FM-1, **PITCH e MOD** (a sinistra, dell'app): due slider verticali che suonano nel MIDI IN del
+  synth (canale 1, senza costo di CPU). PITCH piega il suono trascinando su/giù da dove tocchi e torna
+  al centro quando lasci (di quanto piega lo decide il firmware: V15 un'ottava, InfeKt e Felucca 2
+  semitoni); MOD resta dove lo lasci e manda un CC, assegnabile da ☰ → Mod wheel (CC 1 di serie,
+  oppure 2, 7, 11, 74 o un altro numero). Non tutti i firmware rispondono a ogni CC.
+- **Libreria → Sul telefono**: i firmware tenuti sul telefono (scaricati, aperti da file o
+  ripristinati); quelli inclusi nell'app restano nelle schede FM-1 e SMK-37. Da un firmware,
+  "Salva in cartella" ne mette una copia `.fwsc` dove scegli.
+- **Libreria → Backup**: in una cartella a scelta crea "FM1-RM backup <data>" con i firmware del
+  telefono, i suoni di ogni firmware (anche di quelli inclusi) e tutti gli snapshot. Dopo
+  l'installazione di una nuova build, **Ripristina** sulla stessa cartella (o su quella che la
+  contiene: prende il backup più recente) rimette tutto; suoni diversi già sul telefono vengono
+  prima tenuti come snapshot "Prima del ripristino". Il backup può contenere firmware non liberi:
+  è per uso tuo, non condividerlo.
 - Riga di stato: velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
   di emulazione, buffer audio, underrun.
 - L'emulazione si ferma quando l'app va in background e riparte (dalla flash salvata) quando torna

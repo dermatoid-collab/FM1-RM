@@ -123,6 +123,7 @@ class MainActivity : Activity() {
         Native.setTheme(store.theme)
         Native.setKeyStyle(store.keyStyle)
         Native.setKnobMode(store.knobMode)
+        Native.setModCc(store.modCc)
         hideSystemBars()
     }
 
@@ -298,6 +299,11 @@ class MainActivity : Activity() {
             keys.add(2, 51, 0, "Originale FM-1 (tasti a pillola)").isChecked = store.keyStyle == 0
             keys.add(2, 52, 1, "Pianoforte (come l'SMK-37)").isChecked = store.keyStyle == 1
             keys.setGroupCheckable(2, true, true)
+            val mod = m.addSubMenu(0, 60, 3, "Mod wheel: CC ${store.modCc}")
+            val known = MOD_CCS.indexOfFirst { it.first == store.modCc }
+            MOD_CCS.forEachIndexed { i, (cc, what) -> mod.add(4, 61 + i, i, "CC $cc · $what").isChecked = i == known }
+            mod.add(4, 69, MOD_CCS.size, if (known < 0) "Altro: CC ${store.modCc}…" else "Altro numero…").isChecked = known < 0
+            mod.setGroupCheckable(4, true, true)
         }
         val knobs = m.addSubMenu(0, 55, 3, "Manopole")
         knobs.add(3, 56, 0, "Automatico: centro su/giù, bordo ruotando").isChecked = store.knobMode == 0
@@ -341,6 +347,8 @@ class MainActivity : Activity() {
                     store.keyStyle = item.itemId - 51
                     Native.setKeyStyle(store.keyStyle)
                 }
+                in 61 until 61 + MOD_CCS.size -> setModCc(MOD_CCS[item.itemId - 61].first)
+                69 -> askModCc()
                 56, 57, 58 -> {
                     store.knobMode = item.itemId - 56
                     Native.setKnobMode(store.knobMode)
@@ -669,6 +677,31 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun setModCc(cc: Int) {
+        store.modCc = cc
+        Native.setModCc(cc)
+        toast("Mod wheel: CC $cc")
+    }
+
+    private fun askModCc() {
+        val input = EditText(this).apply {
+            setText(store.modCc.toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine()
+            selectAll()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Mod wheel: numero di CC (0–119)")
+            .setMessage("Quale controllo segue lo slider MOD dipende dal firmware: guarda la sua tabella MIDI.")
+            .setView(input)
+            .setPositiveButton("OK") { _, _ ->
+                input.text.toString().toIntOrNull()?.takeIf { it in 0..119 }?.let { setModCc(it) } ?: toast("Numero non valido")
+            }
+            .setNegativeButton("Annulla", null)
+            .setOnDismissListener { hideSystemBars() }
+            .show()
+    }
+
     private fun openPicker(req: Int) {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -731,5 +764,7 @@ class MainActivity : Activity() {
         // (3: WebEditor.REQ_FILES)
         private const val REQ_SNAP_IMPORT = 4
         private const val REQ_EXPORT = 5
+        /** The mod slider's usual controllers. */
+        private val MOD_CCS = listOf(1 to "Modulation", 2 to "Breath", 7 to "Volume", 11 to "Expression", 74 to "Brightness / Cutoff")
     }
 }

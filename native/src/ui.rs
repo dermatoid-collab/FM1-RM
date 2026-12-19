@@ -3,7 +3,7 @@
 //! touched (sliding across keys plays a glissando), knobs turned by dragging up / down, MASTER
 //! as a pot, the SMK-37's pads, faders and wheels.
 
-use crate::{panel, panel_smk};
+use crate::{panel, panel_smk, wheels};
 use fm1_soc::smk::{ANALOG_MOD, ANALOG_PITCH, MOD_REST, PITCH_REST};
 use fm1_soc::Action;
 use std::collections::HashMap;
@@ -31,6 +31,9 @@ const ENC_KNOB1: i32 = 3;
 /// ENCS indices of SELECT and PRESETS.
 const ENC_SELECT: i32 = 0;
 const ENC_PRESETS: i32 = 1;
+
+/// `Ptr::grab` of the FM-1's pitch and mod sliders (wheels.rs).
+const WHEEL_GRAB: i32 = 700;
 
 const NKEY: i32 = 37;
 /// Panel pixels of drag per encoder click (the page's 12, a little finer for a finger).
@@ -84,6 +87,15 @@ pub struct Ui {
     analog: [u16; 23],
     pointers: HashMap<i32, Ptr>,
     knob_mode: u8,
+    /// FM-1: the original panel drawn on its own (the wheels' strip goes beside it)
+    inner_base: Vec<u32>,
+    inner_buf: Vec<u32>,
+    /// FM-1 wheels: pitch -1..1, mod 0..1, its controller, what went out last, fingers on them
+    pitch: f32,
+    modv: f32,
+    mod_cc: u8,
+    sent: (u16, u8),
+    wheel_held: [bool; 2],
     /// the FM-1's step buttons held, and when each steps next
     steps: [Option<Instant>; 2],
     /// FM-1 HOLD: on, and the note keys it keeps held (each once in `holds`)
@@ -112,6 +124,13 @@ impl Ui {
             analog: [0; 23],
             pointers: HashMap::new(),
             knob_mode: KNOB_AUTO,
+            inner_base: Vec::new(),
+            inner_buf: Vec::new(),
+            pitch: 0.0,
+            modv: 0.0,
+            mod_cc: 1,
+            sent: (8192, 0),
+            wheel_held: [false; 2],
             steps: [None; 2],
             hold: false,
             latched: Vec::new(),
@@ -124,6 +143,9 @@ impl Ui {
     pub fn set_board(&mut self, b: u32) {
         self.board = b;
         self.base = Vec::new();
+        self.pitch = 0.0;
+        self.sent.0 = 8192;
+        self.wheel_held = [false; 2];
         self.holds = [0; 64];
         self.down = [false; 64];
         self.pointers.clear();
@@ -191,11 +213,51 @@ impl Ui {
     }
 
     pub fn width(&self) -> usize {
-        if self.board == 1 { panel_smk::W } else { panel::W }
+        if self.board == 1 { panel_smk::W } else { wheels::W }
     }
 
     pub fn height(&self) -> usize {
-        if self.board == 1 { panel_smk::H } else { panel::H }
+        if self.board == 1 { panel_smk::H } else { wheels::H }
+    }
+
+    /// Where the panel's own x = 0 is on the canvas (FM-1: right of the wheels' strip). Touches
+    /// come to `down` / `moved` in the panel's own coordinates: canvas x minus this.
+    pub fn origin_x(&self) -> f32 {
+        if self.board == 1 { 0.0 } else { wheels::STRIP as f32 }
+    }
+
+    /// FM-1: the controller the mod slider sends (CC 0..119).
+    pub fn set_mod_cc(&mut self, cc: u8) {
+        let cc = cc.min(119);
+        if cc != self.mod_cc {
+            self.mod_cc = cc;
+            self.sent.1 = u8::MAX; // the new controller gets the slider's value at the next move
+            self.base = Vec::new();
+            self.dirty = true;
+        }
+    }
+
+    pub fn mod_cc(&self) -> u8 {
+        self.mod_cc
+    }
+
+    /// FM-1: the wheels' values into the MIDI IN jack, what changed since last sent.
+    fn send_wheels(&mut self, out: &mut Vec<Action>) {
+        let bend = (((self.pitch.clamp(-1.0, 1.0) + 1.0) * 8192.0).round() as u16).min(16383);
+        if bend != self.sent.0 {
+            self.sent.0 = bend;
+            for b in [0xe0, (bend & 0x7f) as u8, (bend >> 7) as u8] {
+                out.push(Action::Midi { b });
+            }
+        }
+        let m = (self.modv.clamp(0.0, 1.0) * 127.0).round() as u8;
+        if m != self.sent.1 {
+            self.sent.1 = m;
+            for b in [0xb0, self.mod_cc, m] {
+                out.push(Action::Midi { b });
+            }
+        }
+        self.dirty = true;
     }
 
     pub fn touch_dirty(&mut self) {
@@ -213,7 +275,13 @@ impl Ui {
         let smk = self.board == 1;
         let theme = &panel::THEMES[self.theme].2;
         if self.base.is_empty() {
-            self.base = if smk { panel_smk::base() } else { panel::base(theme) };
+            if smk {
+                self.base = panel_smk::base();
+            } else {
+                self.inner_base = panel::base(theme);
+                self.inner_buf = vec![0; self.inner_base.len()];
+                self.base = wheels::base(theme, self.mod_cc);
+            }
             self.buf = vec![0; self.base.len()];
         }
         if smk {
@@ -242,7 +310,10 @@ impl Ui {
                 steps: &std::array::from_fn(|i| self.steps[i].is_some()),
                 hold: self.hold,
             };
-            panel::draw(&mut self.buf, &self.base, &st, theme);
+            panel::draw(&mut self.inner_buf, &self.inner_base, &st, theme);
+            self.buf.copy_from_slice(&self.base);
+            wheels::blit(&mut self.buf, &self.inner_buf);
+            wheels::draw(&mut self.buf, theme, self.pitch, self.modv, self.wheel_held);
         }
         for t in self.turning.iter_mut() {
             *t = t.saturating_sub(1);
@@ -366,6 +437,15 @@ impl Ui {
 
     /// A finger down at panel coordinates. Returns the SMK-37 velocity to set first, if any.
     pub fn down(&mut self, id: i32, x: f32, y: f32, out: &mut Vec<Action>, vel: &mut Option<u32>) {
+        if self.board == 0 {
+            if let Some(i) = wheels::hit(x, y) {
+                self.wheel_held[i] = true;
+                self.dirty = true;
+                let p = Ptr { grab: WHEEL_GRAB + i as i32, last_x: x, last_y: y, acc: self.modv, held: -1, start: (x, y), axis: 0, circ: false, angle: 0.0 };
+                self.pointers.insert(id, p);
+                return;
+            }
+        }
         let (mut grab, hy) = self.hit(x, y);
         // the knobs, as EMU-RM's: on the cap a drag, on the ring around it a turn about its centre
         let mut circ = self.knob_mode == KNOB_CIRCULAR && self.is_knob(grab);
@@ -420,6 +500,14 @@ impl Ui {
                 }
                 self.press(p.held, out);
             }
+        } else if self.board == 0 && p.grab == WHEEL_GRAB {
+            // pitch: the drag from where the finger went down bends, up is sharp
+            self.pitch = ((p.start.1 - y) / wheels::PITCH_SPAN).clamp(-1.0, 1.0);
+            self.send_wheels(out);
+        } else if self.board == 0 && p.grab == WHEEL_GRAB + 1 {
+            // mod: the drag moves it from where it was
+            self.modv = (p.acc + (p.start.1 - y) / wheels::MOD_SPAN).clamp(0.0, 1.0);
+            self.send_wheels(out);
         } else if self.board == 0 && p.grab == LCD_GRAB {
             self.swipe(&mut p, x, y, out);
         } else if self.board == 1 && p.grab >= 300 {
@@ -561,6 +649,14 @@ impl Ui {
 
     pub fn up(&mut self, id: i32, out: &mut Vec<Action>) {
         let Some(p) = self.pointers.remove(&id) else { return };
+        if self.board == 0 && (WHEEL_GRAB..WHEEL_GRAB + 2).contains(&p.grab) {
+            let i = (p.grab - WHEEL_GRAB) as usize;
+            self.wheel_held[i] = false;
+            if i == 0 {
+                self.pitch = 0.0; // the pitch wheel springs back
+            }
+            self.send_wheels(out);
+        }
         if self.board == 0 && (STEP_GRAB..STEP_GRAB + 2).contains(&p.grab) {
             self.steps[(p.grab - STEP_GRAB) as usize] = None;
             self.dirty = true;
@@ -689,6 +785,34 @@ mod tests {
         }
         u.up(6, &mut out);
         assert!((before - 1023.0 / 3.0 - u.pot() as f32).abs() < 6.0, "{before} -> {}", u.pot());
+    }
+
+    #[test]
+    fn wheels_play_into_the_midi_jack() {
+        let (mut u, mut out, mut vel) = (Ui::new(), Vec::new(), None);
+        let midi = |out: &mut Vec<Action>| -> Vec<u8> {
+            out.drain(..).filter_map(|a| if let Action::Midi { b } = a { Some(b) } else { None }).collect()
+        };
+        // the pitch slider (left of the panel: negative x), pushed up all the way, then let go
+        let x = -(wheels::STRIP as f32) + 71.0;
+        u.down(1, x, 440.0, &mut out, &mut vel);
+        u.moved(1, x, 440.0 - wheels::PITCH_SPAN * 2.0, &mut out, &mut vel);
+        assert_eq!(midi(&mut out), vec![0xe0, 0x7f, 0x7f]);
+        u.up(1, &mut out);
+        assert_eq!(midi(&mut out), vec![0xe0, 0x00, 0x40]);
+        // the mod slider, half way up: CC 1 64; then on CC 74 the next move sends there
+        let x = -(wheels::STRIP as f32) + 145.0;
+        u.down(2, x, 600.0, &mut out, &mut vel);
+        u.moved(2, x, 600.0 - wheels::MOD_SPAN / 2.0, &mut out, &mut vel);
+        u.up(2, &mut out);
+        assert_eq!(midi(&mut out), vec![0xb0, 1, 64]);
+        u.set_mod_cc(74);
+        u.down(3, x, 600.0, &mut out, &mut vel);
+        u.moved(3, x, 599.0, &mut out, &mut vel);
+        u.up(3, &mut out);
+        assert_eq!(midi(&mut out), vec![0xb0, 74, 64]);
+        // the panel itself is where it was: KNOB1 still turns
+        assert_eq!(u.hit(panel::ENCS[3].2, panel::ENCS[3].3).0, 3);
     }
 
     /// (the keyboard style is the panel's, process-wide: tests that touch keys take turns)

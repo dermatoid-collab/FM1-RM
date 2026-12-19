@@ -18,6 +18,7 @@ pub mod midi;
 pub mod perf;
 pub mod ring;
 pub mod ui;
+mod wheels;
 
 use emu::{BootOptions, Cmd, Emu};
 use fm1_soc::{Action, Board};
@@ -302,8 +303,8 @@ pub extern "system" fn Java_it_fm1rm_Native_touch<'l>(
     let mut out = Vec::new();
     let mut vel = None;
     with_ui(|u| match action {
-        0 => u.down(pointer, x, y, &mut out, &mut vel),
-        1 => u.moved(pointer, x, y, &mut out, &mut vel),
+        0 => u.down(pointer, x - u.origin_x(), y, &mut out, &mut vel),
+        1 => u.moved(pointer, x - u.origin_x(), y, &mut out, &mut vel),
         _ => u.up(pointer, &mut out),
     });
     send(out, vel);
@@ -393,6 +394,12 @@ pub extern "system" fn Java_it_fm1rm_Native_status<'l>(mut env: JNIEnv<'l>, _c: 
 #[no_mangle]
 pub extern "system" fn Java_it_fm1rm_Native_setTheme<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, id: jint) {
     with_ui(|u| u.set_theme(id.max(0) as usize));
+}
+
+/// FM-1: the controller the mod slider sends (0..119; 1 the mod wheel).
+#[no_mangle]
+pub extern "system" fn Java_it_fm1rm_Native_setModCc<'l>(_env: JNIEnv<'l>, _c: JClass<'l>, cc: jint) {
+    with_ui(|u| u.set_mod_cc(cc.clamp(0, 119) as u8));
 }
 
 /// How a finger turns the knobs: 0 auto (cap up / down, ring around), 1 up / down, 2 around.
