@@ -157,15 +157,42 @@ class Store(private val context: Context) {
     /** [fw]'s snapshots, the newest first. */
     fun snapshots(fw: Firmware): List<Snapshot> =
         File(snapshots, fw.key).listFiles { f -> f.name.endsWith(".fm1save") }.orEmpty()
-            .mapNotNull { f -> runCatching { readSnapshot(f.readBytes()).first.copy(file = f) }.getOrNull() }
+            .mapNotNull { f -> runCatching { readSnapshot(f.readBytes()).head.copy(file = f) }.getOrNull() }
             .sortedByDescending { it.created }
 
     fun deleteSnapshot(s: Snapshot) = s.file.delete()
 
     fun renameSnapshot(s: Snapshot, name: String) {
-        val (_, records) = readSnapshot(s.file.readBytes())
+        val records = readSnapshot(s.file.readBytes()).records
         val fw = get(s.key) ?: Firmware(s.key, s.firmware)
         writeAtomic(s.file, snapshotBytes(fw, name, records, s.created))
+    }
+
+    /**
+     * [s] as a file to keep outside the app: the snapshot with its firmware package inside
+     * (format 2), so that importing it needs nothing else; without the package (format 1) when
+     * the phone no longer has it.
+     */
+    fun exportBytes(s: Snapshot): ByteArray {
+        val records = readSnapshot(s.file.readBytes()).records
+        val fw = get(s.key) ?: Firmware(s.key, s.firmware)
+        val pkg = runCatching { bytes(fw) }.getOrNull() ?: return snapshotBytes(fw, s.name, records, s.created)
+        val j = header(fw, s.name, s.created).put("version", fw.version).put("records", records.size).put("package", pkg.size)
+        fw.catalog?.let { j.put("catalog", it) }
+        return (MAGIC2 + j.toString() + "\n").toByteArray() + records + pkg
+    }
+
+    /**
+     * The firmware of an imported snapshot: the phone's, else the one inside the file (format 2),
+     * added to the store. Null when neither has it.
+     */
+    fun firmwareFor(f: SnapshotFile): Firmware? {
+        get(f.head.key)?.let { return it }
+        val pkg = f.pkg ?: return null
+        require(keyOf(pkg) == f.head.key) { "il firmware nel file non corrisponde allo snapshot" }
+        // (its library entry only if the phone has none for it yet: a newer version stays the one shown)
+        val cat = f.catalog?.takeIf { forCatalog(it) == null }
+        return add(pkg, f.head.firmware, f.version, cat, f.board)
     }
 
     var current: Firmware?
@@ -231,22 +258,42 @@ class Store(private val context: Context) {
          * name and key, board, when), then the flash save records (the emulator's web page format).
          */
         private const val MAGIC = "FM1RM-SAVE 1\n"
+        /**
+         * Format 2 (an exported snapshot): the line `FM1RM-SAVE 2`, the JSON line with also the
+         * firmware's version, library entry and the two lengths (`records`, `package`), then the
+         * records, then the firmware package (.fwsc) itself.
+         */
+        private const val MAGIC2 = "FM1RM-SAVE 2\n"
 
-        fun snapshotBytes(fw: Firmware, name: String, records: ByteArray, created: Long): ByteArray {
-            val j = JSONObject().put("name", name).put("firmware", fw.name).put("key", fw.key)
+        private fun header(fw: Firmware, name: String, created: Long): JSONObject =
+            JSONObject().put("name", name).put("firmware", fw.name).put("key", fw.key)
                 .put("board", fw.board).put("created", created)
-            return (MAGIC + j.toString() + "\n").toByteArray() + records
-        }
 
-        /** A snapshot file's header and records; throws if it is not one. */
-        fun readSnapshot(bytes: ByteArray): Pair<Snapshot, ByteArray> {
-            val m = MAGIC.toByteArray()
-            require(bytes.size > m.size && bytes.copyOfRange(0, m.size).contentEquals(m)) { "non è uno snapshot FM1-RM (.fm1save)" }
-            val nl = (m.size until bytes.size).firstOrNull { bytes[it] == '\n'.code.toByte() } ?: error("snapshot rovinato")
-            val j = JSONObject(String(bytes, m.size, nl - m.size, Charsets.UTF_8))
-            val records = bytes.copyOfRange(nl + 1, bytes.size)
+        fun snapshotBytes(fw: Firmware, name: String, records: ByteArray, created: Long): ByteArray =
+            (MAGIC + header(fw, name, created).toString() + "\n").toByteArray() + records
+
+        /** What a .fm1save holds: [pkg] the firmware package, in an exported one (format 2). */
+        class SnapshotFile(val head: Snapshot, val records: ByteArray, val pkg: ByteArray?,
+                           val version: String, val catalog: String?, val board: Int)
+
+        /** A snapshot file's contents; throws if it is not one. */
+        fun readSnapshot(bytes: ByteArray): SnapshotFile {
+            val starts = { m: String -> m.toByteArray().let { b -> bytes.size > b.size && bytes.copyOfRange(0, b.size).contentEquals(b) } }
+            val v2 = starts(MAGIC2)
+            require(v2 || starts(MAGIC)) { "non è uno snapshot FM1-RM (.fm1save)" }
+            val m = MAGIC.length
+            val nl = (m until bytes.size).firstOrNull { bytes[it] == '\n'.code.toByte() } ?: error("snapshot rovinato")
+            val j = JSONObject(String(bytes, m, nl - m, Charsets.UTF_8))
+            val head = Snapshot(File(""), j.optString("name"), j.optString("firmware"), j.getString("key"), j.optLong("created"))
+            val body = nl + 1
+            val (records, pkg) = if (v2) {
+                val n = j.getInt("records")
+                val p = j.getInt("package")
+                require(n >= 0 && p >= 0 && body.toLong() + n + p == bytes.size.toLong()) { "snapshot rovinato" }
+                bytes.copyOfRange(body, body + n) to bytes.copyOfRange(body + n, body + n + p)
+            } else bytes.copyOfRange(body, bytes.size) to null
             require(records.size % (4096 + 4) == 0) { "snapshot rovinato" }
-            return Snapshot(File(""), j.optString("name"), j.optString("firmware"), j.getString("key"), j.optLong("created")) to records
+            return SnapshotFile(head, records, pkg, j.optString("version"), j.optString("catalog").ifEmpty { null }, j.optInt("board", 0))
         }
 
         const val STOCK_NAME = "M-VAVE FM-1 V15"

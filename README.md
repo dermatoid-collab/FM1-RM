@@ -74,7 +74,9 @@ banchi DX7 `.syx`, rifiniture SMK-37.
   l'emulatore non ha) e non serve: il firmware lo carica l'app.
 - **☰ → Snapshot dei suoni**: salva con un nome tutta la flash del firmware in uso (suoni, banchi,
   impostazioni), senza fermare il synth; ricaricala quando vuoi, esportala come file `.fm1save` o
-  importala da file (serve lo stesso firmware sul telefono).
+  importala da file. Il file esportato contiene anche il firmware (la stessa versione): importato
+  dopo una reinstallazione o su un altro telefono rimette firmware e suoni, senza rete. Il firmware
+  dentro il file è una copia personale: non ridistribuire i file con firmware non liberi (SHRUB, M-VAVE).
 
 ### Suoni di InfeKt
 

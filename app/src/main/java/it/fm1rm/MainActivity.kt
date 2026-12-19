@@ -374,8 +374,8 @@ class MainActivity : Activity() {
             exporting = null
             val uri = data?.data
             if (resultCode == RESULT_OK && s != null && uri != null) worker.execute {
-                val ok = runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(s.file.readBytes()) } }.isSuccess
-                main.post { toast(if (ok) "Snapshot esportato" else "Esportazione non riuscita") }
+                val ok = runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(store.exportBytes(s)) } }.isSuccess
+                main.post { toast(if (ok) "Snapshot esportato, con il firmware dentro" else "Esportazione non riuscita") }
             }
             return
         }
@@ -648,7 +648,7 @@ class MainActivity : Activity() {
     /** [fw] plays from the snapshot [bytes] (a .fm1save). */
     private fun loadSnapshot(fw: Store.Firmware, bytes: ByteArray) {
         worker.execute {
-            val records = runCatching { Store.readSnapshot(bytes).second }.getOrNull()
+            val records = runCatching { Store.readSnapshot(bytes).records }.getOrNull()
             if (records == null) {
                 main.post { toast("Snapshot rovinato") }
                 return@execute
@@ -668,15 +668,18 @@ class MainActivity : Activity() {
         startActivityForResult(i, req)
     }
 
-    /** A .fm1save from a file: kept with its firmware's snapshots (the firmware must be on the phone). */
+    /**
+     * A .fm1save from a file: kept with its firmware's snapshots. The firmware: the phone's, or
+     * the one inside the file (an exported snapshot carries it).
+     */
     private fun importSnapshot(uri: Uri) {
         worker.execute {
             val r = runCatching {
                 val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-                val (head, records) = Store.readSnapshot(bytes)
-                val fw = store.get(head.key)
-                    ?: error("serve il firmware \"${head.firmware}\", che non è sul telefono: scaricalo dalla libreria o aprilo da file, poi importa di nuovo")
-                fw to store.addSnapshot(fw, head.name, records)
+                val f = Store.readSnapshot(bytes)
+                val fw = store.firmwareFor(f)
+                    ?: error("serve il firmware \"${f.head.firmware}\", che non è sul telefono né nel file: aprilo da file (la stessa versione), poi importa di nuovo")
+                fw to store.addSnapshot(fw, f.head.name, f.records)
             }
             main.post {
                 r.onFailure { e -> toast("Snapshot non importato: ${e.message}") }
