@@ -54,8 +54,11 @@ class Catalog(context: Context) {
         fun matches(q: String) = q.isBlank() || listOf(name, author, about, id).any { it.contains(q, ignoreCase = true) }
     }
 
-    /** A place to download a package from. [githubTag]: a release whose .fwsc asset is looked up. */
-    data class Source(val url: String, val accept: String? = null, val githubTag: Boolean = false)
+    /**
+     * A place to download a package from. [githubTag]: a release whose .fwsc asset is looked up.
+     * [page]: the maker's own release page, whose .fwsc links are tried (only with the Hub's SHA-256).
+     */
+    data class Source(val url: String, val accept: String? = null, val githubTag: Boolean = false, val page: Boolean = false)
 
     private val dir = File(context.filesDir, "catalog").apply { mkdirs() }
 
@@ -134,6 +137,12 @@ class Catalog(context: Context) {
             if (repoSlug.isNotEmpty() && tag.isNotEmpty()) {
                 sources += Source("https://api.github.com/repos/$repoSlug/releases/tags/$tag", githubTag = true)
             }
+            // no release asset: the maker's own release page, when it links the package (InfeKt)
+            val sha = o.s("sha256")
+            val page = o.s("release").ifEmpty { o.s("site") }
+            if (sha.isNotEmpty() && page.startsWith("https://") && "github.com" !in URL(page).host && "thefirmwarehub.com" !in page) {
+                sources += Source(page, page = true)
+            }
             val card = o.s("card")
             val shot = emuEntry?.let { EMU_BASE + "shots/${it.s("id")}.webp" }
                 ?: card.takeIf { it.isNotEmpty() }?.let { if (it.startsWith("http")) it else HUB + it }
@@ -210,6 +219,10 @@ class Catalog(context: Context) {
         for (s in e.sources) {
             if (cancelled()) throw IOException("annullato")
             try {
+                if (s.page) {
+                    pageAsset(s.url, e, progress, cancelled, errors)?.let { return it }
+                    continue
+                }
                 val url = if (s.githubTag) releaseAsset(s.url, e.sha256) else s.url
                 val bytes = fetch(url, 16 shl 20, progress, cancelled, s.accept)
                 val sha = e.sha256
@@ -224,6 +237,29 @@ class Catalog(context: Context) {
             }
         }
         throw IOException(if (errors.isEmpty()) "nessun pacchetto scaricabile" else errors.joinToString("\n"))
+    }
+
+    /**
+     * The package linked from the maker's release page [page]: its .fwsc links (those naming
+     * [e]'s version first), the first whose SHA-256 is the Hub's. Null when none is.
+     */
+    private fun pageAsset(page: String, e: Entry, progress: (Int, Int) -> Unit, cancelled: () -> Boolean, errors: MutableList<String>): ByteArray? {
+        val sha = e.sha256?.lowercase() ?: return null
+        val html = String(fetch(page, 2 shl 20), Charsets.UTF_8)
+        val links = Regex("""href\s*=\s*["']([^"'#?]+\.fwsc)["']""", RegexOption.IGNORE_CASE).findAll(html)
+            .map { URL(URL(page), it.groupValues[1]).toString() }.distinct()
+            .sortedByDescending { e.version.isNotEmpty() && it.contains(e.version) }.take(4).toList()
+        if (links.isEmpty()) {
+            errors += "${URL(page).host}: la pagina dell'autore non ha un link al pacchetto"
+            return null
+        }
+        for (url in links) {
+            if (cancelled()) throw IOException("annullato")
+            val bytes = fetch(url, 16 shl 20, progress, cancelled)
+            if (sha256(bytes) == sha) return bytes
+            errors += "${URL(url).host}: il file non corrisponde a quello verificato dal Hub"
+        }
+        return null
     }
 
     /** A GitHub release's .fwsc asset (the one with [sha], or the only one). */
