@@ -299,7 +299,7 @@ class Store(private val context: Context) {
         set(v) = prefs.edit().putInt("mod_cc", v).apply()
 
     var showStatus: Boolean
-        get() = prefs.getBoolean("show_status", true)
+        get() = prefs.getBoolean("show_status", false)
         set(v) = prefs.edit().putBoolean("show_status", v).apply()
 
     /** The last address typed for a web editor. */

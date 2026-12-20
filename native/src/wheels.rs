@@ -8,16 +8,26 @@
 
 use crate::panel::{self, mix, rrect, text, Theme, AMBER, ROOM};
 
-/// The strip's width, panel pixels; the whole canvas.
-pub const STRIP: usize = 150;
-pub const W: usize = panel::W + STRIP;
+/// The margin that sets the frame: the panel's own gap between its screen and its buttons
+/// (panel.rs: bezel to 868, button tray from 896). The body's border left and right, and the
+/// gap between the wheels and the keyboard, are as wide.
+const GAP: f32 = 28.0;
+/// The strip's width, panel pixels, left of the panel; and the body added right of it, so its
+/// border there (from the button tray, ending at 1256) is GAP too (the body edge was at 1266).
+pub const STRIP: usize = 190;
+const RIGHT: usize = 18;
+/// The whole canvas.
+pub const W: usize = STRIP + panel::W + RIGHT;
 pub const H: usize = panel::H;
 
-/// The tray the wheels sit in: beside the keyboard, as tall as its tray (panel.rs: 562..798).
-const TRAY: (f32, f32, f32, f32) = (30.0, 562.0, 116.0, 236.0);
-/// The wheels' centre x (pitch, mod), their slot's width, and the drum's top and bottom.
-const CX: [f32; 2] = [TRAY.0 + 31.0, TRAY.0 + 85.0];
-const WW: f32 = 40.0;
+/// The tray the wheels sit in: beside the keyboard, as tall as its tray (panel.rs: 562..798, from
+/// x 34), GAP from the body's edge (x 14) and GAP from the keyboard's tray.
+const TRAY: (f32, f32, f32, f32) = (14.0 + GAP, 562.0, STRIP as f32 + 34.0 - GAP - (14.0 + GAP), 236.0);
+/// Inside the tray: its padding either side and between the two wheels.
+const PAD: f32 = 14.0;
+/// The wheels' slot width (the two share the tray evenly), and their centre x (pitch, mod).
+const WW: f32 = (TRAY.2 - 3.0 * PAD) / 2.0;
+pub const CX: [f32; 2] = [TRAY.0 + PAD + WW / 2.0, TRAY.0 + 2.0 * PAD + 1.5 * WW];
 const TOP: f32 = TRAY.1 + 16.0;
 const BOT: f32 = TRAY.1 + TRAY.3 - 16.0;
 /// How far the drum turns (degrees) from rest to a full bend, or across the mod's range.
@@ -30,7 +40,7 @@ pub const MOD_SPAN: f32 = 2.0 * PITCH_SPAN;
 /// The wheel under (x, y) in the panel's coordinates (the strip at negative x): 0 pitch, 1 mod.
 pub fn hit(x: f32, y: f32) -> Option<usize> {
     let sx = x + STRIP as f32;
-    if sx < 0.0 || sx >= STRIP as f32 || y < TRAY.1 - 30.0 || y > TRAY.1 + TRAY.3 + 10.0 {
+    if sx < 0.0 || sx >= TRAY.0 + TRAY.2 || y < TRAY.1 - 30.0 || y > TRAY.1 + TRAY.3 + 10.0 {
         return None;
     }
     Some(if sx < (CX[0] + CX[1]) / 2.0 { 0 } else { 1 })
@@ -54,25 +64,27 @@ pub fn base(theme: &Theme, cc: u8) -> Vec<u32> {
     // the pitch wheel's centre: a notch beside it
     let cy = (TOP + BOT) / 2.0;
     let n = mix(theme.silk, 0x2f2f33, 0.3);
-    rrect(&mut b, CX[0] - WW / 2.0 - 12.0, cy - 1.0, 6.0, 2.0, 1.0, n, n);
+    rrect(&mut b, CX[0] - WW / 2.0 - 10.0, cy - 1.0, 5.0, 2.0, 1.0, n, n);
     b
 }
 
-/// Lay the original panel's frame (`inner`, panel::W wide) over the strip's canvas, right of the
-/// strip: all but its room around the body and its left corners (the strip's body goes on there).
+/// Lay the original panel's frame (`inner`, panel::W wide) over the canvas, right of the strip:
+/// all but its room around the body and its corners (the canvas' wider body goes on there).
 pub fn blit(dst: &mut [u32], inner: &[u32]) {
-    // the body's left corners: 30 px round, from 14 px in; their anti-aliased rim stays out
+    // the body's corners: 30 px round, from 14 px in; their anti-aliased rim stays out
     let c = 44.0;
+    let r = panel::W as f32 - c;
     let rim = |x: usize, y: usize| {
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let cy = if fy < c { c } else if fy > (H as f32 - c) { H as f32 - c } else { return false };
-        fx < c && (fx - c).hypot(fy - cy) > 28.5
+        let cx = if fx < c { c } else if fx > r { r } else { return false };
+        (fx - cx).hypot(fy - cy) > 28.5
     };
     for y in 0..H {
         let row = &inner[y * panel::W..(y + 1) * panel::W];
-        let out = &mut dst[y * W + STRIP..(y + 1) * W];
+        let out = &mut dst[y * W + STRIP..y * W + STRIP + panel::W];
         for (x, (&p, d)) in row.iter().zip(out.iter_mut()).enumerate() {
-            if p != ROOM && x >= 14 && !rim(x, y) {
+            if p != ROOM && x >= 14 && x < panel::W - 14 && !rim(x, y) {
                 *d = p;
             }
         }

@@ -828,7 +828,7 @@ mod tests {
             out.drain(..).filter_map(|a| if let Action::Midi { b } = a { Some(b) } else { None }).collect()
         };
         // the pitch slider (left of the panel: negative x), pushed up all the way, then let go
-        let x = -(wheels::STRIP as f32) + 61.0;
+        let x = -(wheels::STRIP as f32) + wheels::CX[0];
         u.down(1, x, 680.0, &mut out, &mut vel);
         u.moved(1, x, 680.0 - wheels::PITCH_SPAN * 2.0, &mut out, &mut vel);
         assert_eq!(midi(&mut out), vec![0xe0, 0x7f, 0x7f]);
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(*bends.last().unwrap(), 8192);
         assert!(t0.elapsed() < Duration::from_millis(400));
         // the mod wheel, half way up: CC 1 64; then on CC 74 the next move sends there
-        let x = -(wheels::STRIP as f32) + 115.0;
+        let x = -(wheels::STRIP as f32) + wheels::CX[1];
         u.down(2, x, 700.0, &mut out, &mut vel);
         u.moved(2, x, 700.0 - wheels::MOD_SPAN / 2.0 - 1.0, &mut out, &mut vel);
         u.up(2, &mut out);

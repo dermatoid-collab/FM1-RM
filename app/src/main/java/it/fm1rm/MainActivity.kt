@@ -96,6 +96,8 @@ class MainActivity : Activity() {
             setOnClickListener { switchBoard() }
         }
         bar.addView(boardSwitch, android.widget.LinearLayout.LayoutParams(-2, -2))
+        // (the switch lives in the menu now: ☰ → Passa a …)
+        boardSwitch.visibility = View.GONE
         // back to the web editor, while it is open behind the panel
         editorPill = TextView(this).apply {
             text = "Editor ▲"
@@ -348,6 +350,8 @@ class MainActivity : Activity() {
     private fun showMenu(anchor: View) {
         val pm = PopupMenu(this, anchor)
         val m = pm.menu
+        val board = running?.board ?: store.current?.board ?: 0
+        m.add(0, 71, 0, if (board == 1) "⇄ Passa a FM-1" else "⇄ Passa a SMK-37")
         m.add(0, 7, 0, "Libreria firmware (FM-1 e SMK-37)…")
         m.add(0, 70, 0, if (store.backupTree == null) "⚠ Cartella di backup: collega…" else "Cartella di backup…")
         m.add(0, 1, 0, "Firmware M-VAVE FM-1 V15 (incluso)")
@@ -415,6 +419,7 @@ class MainActivity : Activity() {
                 }
                 in 61 until 61 + MOD_CCS.size -> setModCc(MOD_CCS[item.itemId - 61].first)
                 69 -> askModCc()
+                71 -> switchBoard()
                 70 -> BackupUi.manage(this, backup, { f -> worker.execute(f) }) { hideSystemBars(); showStar() }
                 56, 57, 58 -> {
                     store.knobMode = item.itemId - 56

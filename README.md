@@ -40,7 +40,7 @@ banchi DX7 `.syx`, rifiniture SMK-37.
 
 - **☰**: libreria, firmware M-VAVE (FM-1 V15, SMK-37 016), apri `.fwsc` da file, riavvio,
   colore pannello, riga di stato, licenze; con InfeKt, "Suoni InfeKt" (vedi sotto).
-- **FM-1 ⇄ SMK-37**, accanto a ☰: passa all'altro strumento, con l'ultimo firmware usato su
+- **☰ → ⇄ Passa a SMK-37 / FM-1**: passa all'altro strumento, con l'ultimo firmware usato su
   quello (la prima volta: V15 per l'FM-1, il firmware M-VAVE per l'SMK-37).
 - Tasti e pulsanti: tocco (più dita insieme; scorrendo sui tasti si fa glissando).
   Encoder e MASTER, come in EMU-RM: sul cappuccio trascina in su/giù (o a destra/sinistra);
@@ -55,7 +55,9 @@ banchi DX7 `.syx`, rifiniture SMK-37.
 - FM-1, **HOLD** (sotto PLAY/REC, dell'app): i tasti suonati restano premuti finché non suoni un nuovo
   accordo (per arpeggiatori e pad, con ogni firmware); toccalo di nuovo per spegnerlo. InfeKt ha anche il
   suo HOLD dell'arpeggiatore: REC nella pagina HOME.
-- FM-1, **PITCH e MOD** (dell'app): due wheels a rullo affiancate alla tastiera, alte come lei,
+- FM-1, **PITCH e MOD** (dell'app): due wheels a rullo affiancate alla tastiera, alte come lei (la fascia è larga quanto serve a
+  lasciare a sinistra, tra wheels e tastiera e a destra dei pulsanti lo stesso margine che il pannello ha
+  tra schermo e pulsanti),
   che suonano nel MIDI IN del synth (canale 1, senza costo di CPU). Il rullo segue il dito. PITCH
   quando lasci torna al centro con un ritorno morbido (circa 0,2 s, come la molla di una wheel;
   ripreso al volo riparte da dove si trova); di quanto piega lo decide il firmware (V15 un'ottava,
@@ -74,7 +76,7 @@ banchi DX7 `.syx`, rifiniture SMK-37.
   restano, per quando lo riscarichi). Scaricando una build nuova di un preferito, prende il posto di
   quella vecchia.
 - **Libreria → Sul telefono**: V15, i preferiti ★ e quello in uso, ognuno con la sua provenienza.
-- Riga di stato: velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
+- Riga di stato (nascosta di serie, ☰ → Mostra stato): velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
   di emulazione, buffer audio, underrun.
 - L'emulazione si ferma quando l'app va in background e riparte (dalla flash salvata) quando torna
   in primo piano.
