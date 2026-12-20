@@ -45,6 +45,9 @@ class MainActivity : Activity() {
     /** a web editor open (the machine then runs with a USB cable), and its button when hidden */
     private var editor: WebEditor? = null
     private lateinit var editorPill: TextView
+    private lateinit var backup: Backup
+    private lateinit var star: TextView
+
     /** the snapshot being exported (REQ_EXPORT) */
     private var exporting: Store.Snapshot? = null
 
@@ -59,7 +62,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
-        store.registerBundled()
+        store.forgetBundled()
+        backup = Backup(this, store)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.attributes = window.attributes.apply {
@@ -109,6 +113,17 @@ class MainActivity : Activity() {
             setMargins(dp(8f).toInt(), dp(6f).toInt(), 0, 0)
         })
         this.bar = bar
+        // ★: keep the firmware that plays (in the backup folder); top right
+        star = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            gravity = Gravity.CENTER
+            background = pill()
+            visibility = View.GONE
+            setOnClickListener { toggleStar() }
+        }
+        root.addView(star, FrameLayout.LayoutParams(dp(44f).toInt(), dp(40f).toInt(), Gravity.TOP or Gravity.END).apply {
+            setMargins(0, dp(6f).toInt(), dp(8f).toInt(), 0)
+        })
         showBoard(store.current?.board ?: 0)
 
         status = TextView(this).apply {
@@ -125,6 +140,12 @@ class MainActivity : Activity() {
         Native.setKnobMode(store.knobMode)
         Native.setModCc(store.modCc)
         hideSystemBars()
+        // the backup folder: brought level, or (none linked) a warning
+        worker.execute {
+            val linked = backup.tree() != null
+            if (linked) runCatching { backup.sync() }
+            else main.post { if (!isFinishing) BackupUi.warn(this, "I firmware preferiti ★ e i loro suoni non vengono salvati fuori dall'app.") { hideSystemBars() } }
+        }
     }
 
     override fun onStart() {
@@ -173,6 +194,8 @@ class MainActivity : Activity() {
         }
         worker.execute {
             stopMachine()
+            // (a firmware not starred stays on the phone only while it plays)
+            store.pruneTemporary(fw.key)
             val why = try {
                 Native.boot(store.bytes(fw), store.save(fw), 240, 0, true, editor != null)
             } catch (e: Exception) {
@@ -185,6 +208,7 @@ class MainActivity : Activity() {
             main.post {
                 panel.resetPanel()
                 showBoard(Native.board())
+                showStar()
                 if (why != null) toast("${fw.name}: $why")
             }
         }
@@ -253,8 +277,8 @@ class MainActivity : Activity() {
                 require(Catalog.sha256(bytes) == Store.SMK_STOCK_SHA) { "il file di M-VAVE non è quello atteso" }
                 store.add(bytes, Store.SMK_STOCK_NAME, "016", Store.SMK_STOCK_CATALOG, 1)
             } catch (e: Exception) {
-                main.post { toast("Firmware M-VAVE SMK-37 non scaricato (${e.message}): suono un firmware SMK-37 incluso.") }
-                store.bundledSmk()
+                main.post { toast("Firmware M-VAVE SMK-37 non scaricato (${e.message}): riprova, o scegline uno SMK-37 dalla libreria.") }
+                null
             }
             main.post {
                 dlg.dismiss()
@@ -269,7 +293,48 @@ class MainActivity : Activity() {
         val fw = running ?: return
         val records = Native.stop()
         running = null
-        if (records != null) store.writeSave(fw, records)
+        if (records != null) {
+            store.writeSave(fw, records)
+            runCatching { backup.pushSave(fw) }
+        }
+    }
+
+    /** ★ for the firmware that plays: lit when kept; none for V15 (always in the app). */
+    private fun showStar() {
+        val fw = running ?: store.current
+        if (fw == null || store.inApp(fw)) {
+            star.visibility = View.GONE
+            return
+        }
+        val on = store.isFav(fw)
+        star.visibility = View.VISIBLE
+        star.text = if (on) "★" else "☆"
+        star.setTextColor(if (on) Color.rgb(0xf2, 0xa3, 0x3a) else Color.rgb(0xc9, 0xc6, 0xbd))
+    }
+
+    private fun toggleStar() {
+        val fw = running ?: store.current ?: return
+        worker.execute {
+            val linked = backup.tree() != null
+            val r = runCatching {
+                when {
+                    store.isFav(fw) -> { backup.removeFavourite(fw); false }
+                    !linked -> null
+                    else -> backup.addFavourite(fw)
+                }
+            }
+            main.post {
+                r.onFailure { toast("Cartella di backup: ${it.message}") }
+                r.onSuccess { on ->
+                    when (on) {
+                        null -> BackupUi.warn(this, "Per tenere ${fw.name} tra i preferiti ★ serve la cartella di backup.") { hideSystemBars() }
+                        true -> toast("★ ${fw.name}: tenuto, nella cartella di backup")
+                        false -> toast("☆ ${fw.name}: tolto dai preferiti (resta finché lo usi)")
+                    }
+                }
+                showStar()
+            }
+        }
     }
 
     /** (worker) the flash, when the firmware changed it */
@@ -284,6 +349,7 @@ class MainActivity : Activity() {
         val pm = PopupMenu(this, anchor)
         val m = pm.menu
         m.add(0, 7, 0, "Libreria firmware (FM-1 e SMK-37)…")
+        m.add(0, 70, 0, if (store.backupTree == null) "⚠ Cartella di backup: collega…" else "Cartella di backup…")
         m.add(0, 1, 0, "Firmware M-VAVE FM-1 V15 (incluso)")
         m.add(0, 8, 0, "Firmware M-VAVE SMK-37 016" +
             if (store.forCatalog(Store.SMK_STOCK_CATALOG) == null) " (scarica da M-VAVE)" else "")
@@ -349,6 +415,7 @@ class MainActivity : Activity() {
                 }
                 in 61 until 61 + MOD_CCS.size -> setModCc(MOD_CCS[item.itemId - 61].first)
                 69 -> askModCc()
+                70 -> BackupUi.manage(this, backup, { f -> worker.execute(f) }) { hideSystemBars(); showStar() }
                 56, 57, 58 -> {
                     store.knobMode = item.itemId - 56
                     Native.setKnobMode(store.knobMode)
@@ -379,6 +446,13 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == BackupUi.REQ_LINK) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) {
+                BackupUi.linked(this, backup, uri, { f -> worker.execute(f) }) { hideSystemBars(); showStar() }
+            }
+            return
+        }
         if (requestCode == WebEditor.REQ_FILES) {
             editor?.filesChosen(resultCode, data)
             return
@@ -591,6 +665,7 @@ class MainActivity : Activity() {
                     if (ok) {
                         store.writeSave(fw, rec!!)
                         store.addSnapshot(fw, name, rec)
+                        runCatching { backup.sync() }
                     }
                     main.post { toast(if (ok) "Snapshot \"$name\" salvato" else "Snapshot non salvato: il synth non risponde") }
                 }
@@ -636,14 +711,20 @@ class MainActivity : Activity() {
                         AlertDialog.Builder(this).setTitle("Rinomina snapshot").setView(input)
                             .setPositiveButton("OK") { _, _ ->
                                 val n = input.text.toString().trim()
-                                if (n.isNotEmpty()) worker.execute { store.renameSnapshot(s, n) }
+                                if (n.isNotEmpty()) worker.execute {
+                                    store.renameSnapshot(s, n)
+                                    runCatching { backup.forgetSnapshot(s); backup.sync() }
+                                }
                             }
                             .setNegativeButton("Annulla", null)
                             .setOnDismissListener { hideSystemBars() }
                             .show()
                     }
                     3 -> AlertDialog.Builder(this).setTitle("Eliminare \"${s.name}\"?")
-                        .setPositiveButton("Elimina") { _, _ -> worker.execute { store.deleteSnapshot(s) } }
+                        .setPositiveButton("Elimina") { _, _ -> worker.execute {
+                            store.deleteSnapshot(s)
+                            runCatching { backup.forgetSnapshot(s) }
+                        } }
                         .setNegativeButton("Annulla", null)
                         .setOnDismissListener { hideSystemBars() }
                         .show()
@@ -722,7 +803,7 @@ class MainActivity : Activity() {
                 val f = Store.readSnapshot(bytes)
                 val fw = store.firmwareFor(f)
                     ?: error("serve il firmware \"${f.head.firmware}\", che non è sul telefono né nel file: aprilo da file (la stessa versione), poi importa di nuovo")
-                fw to store.addSnapshot(fw, f.head.name, f.records)
+                (fw to store.addSnapshot(fw, f.head.name, f.records)).also { runCatching { backup.sync() } }
             }
             main.post {
                 r.onFailure { e -> toast("Snapshot non importato: ${e.message}") }

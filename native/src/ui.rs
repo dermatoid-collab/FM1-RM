@@ -828,9 +828,9 @@ mod tests {
             out.drain(..).filter_map(|a| if let Action::Midi { b } = a { Some(b) } else { None }).collect()
         };
         // the pitch slider (left of the panel: negative x), pushed up all the way, then let go
-        let x = -(wheels::STRIP as f32) + 71.0;
-        u.down(1, x, 440.0, &mut out, &mut vel);
-        u.moved(1, x, 440.0 - wheels::PITCH_SPAN * 2.0, &mut out, &mut vel);
+        let x = -(wheels::STRIP as f32) + 61.0;
+        u.down(1, x, 680.0, &mut out, &mut vel);
+        u.moved(1, x, 680.0 - wheels::PITCH_SPAN * 2.0, &mut out, &mut vel);
         assert_eq!(midi(&mut out), vec![0xe0, 0x7f, 0x7f]);
         // let go: it glides back to the centre in a few ticks, each bend smaller, ending there
         u.up(1, &mut out);
@@ -849,15 +849,15 @@ mod tests {
         assert!(bends.windows(2).all(|w| w[1] < w[0]), "{bends:?}");
         assert_eq!(*bends.last().unwrap(), 8192);
         assert!(t0.elapsed() < Duration::from_millis(400));
-        // the mod slider, half way up: CC 1 64; then on CC 74 the next move sends there
-        let x = -(wheels::STRIP as f32) + 145.0;
-        u.down(2, x, 600.0, &mut out, &mut vel);
-        u.moved(2, x, 600.0 - wheels::MOD_SPAN / 2.0, &mut out, &mut vel);
+        // the mod wheel, half way up: CC 1 64; then on CC 74 the next move sends there
+        let x = -(wheels::STRIP as f32) + 115.0;
+        u.down(2, x, 700.0, &mut out, &mut vel);
+        u.moved(2, x, 700.0 - wheels::MOD_SPAN / 2.0 - 1.0, &mut out, &mut vel);
         u.up(2, &mut out);
         assert_eq!(midi(&mut out), vec![0xb0, 1, 64]);
         u.set_mod_cc(74);
-        u.down(3, x, 600.0, &mut out, &mut vel);
-        u.moved(3, x, 599.0, &mut out, &mut vel);
+        u.down(3, x, 700.0, &mut out, &mut vel);
+        u.moved(3, x, 700.0, &mut out, &mut vel);
         u.up(3, &mut out);
         assert_eq!(midi(&mut out), vec![0xb0, 74, 64]);
         // the panel itself is where it was: KNOB1 still turns

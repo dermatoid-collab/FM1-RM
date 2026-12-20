@@ -58,8 +58,7 @@ class LibraryActivity : Activity() {
     /** A row: a library entry, or a package on the phone. */
     private data class Row(val entry: Catalog.Entry?, val fw: Store.Firmware?)
     private var rows: List<Row> = emptyList()
-    /** the firmware being saved to a file (REQ_SAVE_ONE) */
-    private var saving: Store.Firmware? = null
+    private lateinit var backup: Backup
 
     private val ink = Color.rgb(0xc9, 0xc6, 0xbd)
     private val dim = Color.rgb(0x8a, 0x8c, 0x90)
@@ -69,6 +68,7 @@ class LibraryActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = Store(this)
         catalog = Catalog(this)
+        backup = Backup(this, store)
         tab = store.libraryTab
 
         val root = LinearLayout(this).apply {
@@ -99,8 +99,7 @@ class LibraryActivity : Activity() {
         }
         bar.addView(search, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
         bar.addView(button("⟳ Aggiorna") { refresh(tab, true) })
-        bar.addView(button("Backup") { askBackup() })
-        bar.addView(button("Ripristina") { askRestore() })
+        bar.addView(button("Cartella backup") { BackupUi.manage(this, backup, { f -> net.execute(f) }) { rebuild() } })
         root.addView(bar)
 
         info = TextView(this).apply {
@@ -163,7 +162,8 @@ class LibraryActivity : Activity() {
         }
         val all = if (tab == 2) store.all().size else entries[tab]?.size ?: 0
         info.text = when {
-            tab == 2 -> "$all firmware: inclusi nell'app, scaricati, da file o ripristinati · Backup salva tutto in una cartella, Ripristina lo rimette"
+            tab == 2 -> (if (store.backupTree == null) "⚠ Cartella di backup non collegata: tocca \"Cartella backup\". " else "") +
+                "V15 (nell'app), i preferiti ★ (anche nella cartella di backup) e quello in uso. Un firmware senza ★ resta solo finché lo usi."
             entries[tab] == null -> "Scarico il catalogo…"
             else -> {
                 // (the Hub's licence asks for its name and address where its list is shown)
@@ -203,14 +203,10 @@ class LibraryActivity : Activity() {
         if (e == null && fw != null) {
             AlertDialog.Builder(this)
                 .setTitle(fw.name + if (fw.version.isNotEmpty()) " ${fw.version}" else "")
-                .setMessage((if (fw.board == 1) "SMK-37" else "FM-1") + " · " + origin(fw) +
-                    if (store.inApp(fw)) "" else "\n\n\"Salva in cartella\" ne mette una copia (.fwsc) dove vuoi tu.")
+                .setMessage((if (fw.board == 1) "SMK-37" else "FM-1") + " · " + origin(fw))
                 .setPositiveButton("Suona") { _, _ -> play(fw) }
-                .apply { if (fw.asset == null) setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) } }
-                .apply {
-                    if (store.inApp(fw)) setNegativeButton("Chiudi", null)
-                    else setNegativeButton("Salva in cartella") { _, _ -> saveOne(fw) }
-                }
+                .apply { if (!store.inApp(fw)) setNeutralButton(starLabel(fw)) { _, _ -> toggleFav(fw) } }
+                .setNegativeButton("Chiudi", null)
                 .show()
             return
         }
@@ -224,8 +220,9 @@ class LibraryActivity : Activity() {
             if (e.beta) append("Versione beta.\n")
             if (e.license.isNotEmpty()) append("Licenza: ").append(e.license).append('\n')
             when {
-                fw?.asset != null -> append("\nIncluso nell'app.")
-                fw != null -> append("\nGià sul telefono.")
+                fw != null && store.inApp(fw) -> append("\nIncluso nell'app.")
+                fw != null && store.isFav(fw) -> append("\n★ Tra i preferiti: sul telefono e nella cartella di backup.")
+                fw != null -> append("\nSul telefono finché lo usi: ★ per tenerlo.")
                 e.byo -> append("\nFirmware originale M-VAVE: lo scarico dal sito di M-VAVE, per uso sul tuo dispositivo.")
                 !e.downloadable -> append("\nQuesto firmware non ha un pacchetto scaricabile: si installa solo dalla pagina dell'autore.")
                 else -> append("\nViene scaricato dal sito dell'autore.")
@@ -239,8 +236,7 @@ class LibraryActivity : Activity() {
         when {
             fw != null -> {
                 d.setPositiveButton("Suona") { _, _ -> play(fw) }
-                if (!store.inApp(fw)) d.setNegativeButton("Salva in cartella") { _, _ -> saveOne(fw) }
-                if (fw.asset == null) d.setNeutralButton("Elimina") { _, _ -> confirmDelete(fw) }
+                if (!store.inApp(fw)) d.setNeutralButton(starLabel(fw)) { _, _ -> toggleFav(fw) }
                 else if (site.isNotEmpty()) d.setNeutralButton("Pagina dell'autore") { _, _ -> browse(site) }
             }
             e.downloadable -> {
@@ -258,17 +254,6 @@ class LibraryActivity : Activity() {
     private fun play(fw: Store.Firmware) {
         store.current = fw
         finish()
-    }
-
-    private fun confirmDelete(fw: Store.Firmware) {
-        AlertDialog.Builder(this)
-            .setMessage("Eliminare ${fw.name} dal telefono? Le patch salvate restano: se lo riscarichi le ritrovi.")
-            .setPositiveButton("Elimina") { _, _ ->
-                store.delete(fw)
-                rebuild()
-            }
-            .setNegativeButton("Annulla", null)
-            .show()
     }
 
     private fun download(e: Catalog.Entry) {
@@ -301,7 +286,11 @@ class LibraryActivity : Activity() {
                     }
                 }, { cancelled.get() })
                 val fw = store.add(bytes, e.name, e.version, e.key, e.board)
+                // a new build of a favourite: it takes the old one's place (the newest only)
+                val upgraded = store.all().any { it.key != fw.key && store.isFav(it) && Store.sameFirmware(it, fw) } &&
+                    runCatching { backup.addFavourite(fw) }.getOrDefault(false)
                 main.post {
+                    if (upgraded) toast("★ ${fw.name} ${fw.version}: preso il posto della build precedente")
                     dlg.dismiss()
                     play(fw)
                 }
@@ -324,99 +313,44 @@ class LibraryActivity : Activity() {
     /** Where a firmware on the phone came from. */
     private fun origin(fw: Store.Firmware) = when {
         store.inApp(fw) -> "incluso nell'app"
-        fw.catalog != null -> "scaricato dalla libreria"
-        else -> "da file o da un backup"
+        store.isFav(fw) -> "★ preferito · nella cartella di backup"
+        else -> "provvisorio: resta finché lo usi, ★ per tenerlo"
     }
 
-    // ---------------------------------------------------------------- saving and backups
+    // ---------------------------------------------------------------- favourites
 
-    /** [fw]'s package as a file where the user chooses. */
-    private fun saveOne(fw: Store.Firmware) {
-        saving = fw
-        val name = (fw.name + if (fw.version.isNotEmpty()) " ${fw.version}" else "").replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/octet-stream"
-            putExtra(Intent.EXTRA_TITLE, "$name.fwsc")
+    private fun starLabel(fw: Store.Firmware) = if (store.isFav(fw)) "☆ Togli dai preferiti" else "★ Tieni (preferito)"
+
+    /** ★ / ☆: kept in the backup folder, or not (without a folder: say so, offer one). */
+    private fun toggleFav(fw: Store.Firmware) {
+        net.execute {
+            val r = runCatching {
+                when {
+                    store.isFav(fw) -> { backup.removeFavourite(fw); false }
+                    backup.tree() == null -> null
+                    else -> backup.addFavourite(fw)
+                }
+            }
+            main.post {
+                r.onFailure { toast("Cartella di backup: ${it.message}") }
+                r.onSuccess { on ->
+                    when (on) {
+                        null -> BackupUi.warn(this, "Per tenere ${fw.name} tra i preferiti ★ serve la cartella di backup.") { rebuild() }
+                        true -> toast("★ ${fw.name}: tenuto, nella cartella di backup")
+                        false -> toast("☆ ${fw.name}: tolto dai preferiti")
+                    }
+                }
+                rebuild()
+            }
         }
-        runCatching { startActivityForResult(i, REQ_SAVE_ONE) }.onFailure { toast("Nessuna app per scegliere dove salvare") }
-    }
-
-    private fun askBackup() {
-        AlertDialog.Builder(this)
-            .setTitle("Backup")
-            .setMessage("Scegli una cartella (per esempio Download o una chiavetta): ci creo dentro \"FM1-RM backup <data>\" con i firmware tenuti sul telefono, i suoni di ogni firmware e tutti gli snapshot.\n\nDopo aver installato una nuova build, \"Ripristina\" e la stessa cartella rimettono tutto.\n\nI firmware non liberi (per esempio SHRUB o quello M-VAVE) restano per uso tuo: non condividere il backup.")
-            .setPositiveButton("Scegli la cartella") { _, _ -> pickTree(REQ_BACKUP) }
-            .setNegativeButton("Annulla", null)
-            .show()
-    }
-
-    private fun askRestore() {
-        AlertDialog.Builder(this)
-            .setTitle("Ripristina")
-            .setMessage("Scegli la cartella \"FM1-RM backup …\" (o quella che la contiene: prendo il backup più recente). Rimetto i firmware che mancano, i suoni e gli snapshot.\n\nSe un firmware ha già suoni diversi sul telefono, li tengo prima come snapshot \"Prima del ripristino\".")
-            .setPositiveButton("Scegli la cartella") { _, _ -> pickTree(REQ_RESTORE) }
-            .setNegativeButton("Annulla", null)
-            .show()
-    }
-
-    private fun pickTree(req: Int) {
-        runCatching { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), req) }
-            .onFailure { toast("Nessuna app per scegliere una cartella") }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
-        if (resultCode != RESULT_OK || uri == null) return
-        when (requestCode) {
-            REQ_SAVE_ONE -> {
-                val fw = saving ?: return
-                saving = null
-                net.execute {
-                    val r = runCatching {
-                        contentResolver.openOutputStream(uri, "w")?.use { it.write(store.bytes(fw)) } ?: error("file non scrivibile")
-                    }
-                    main.post { toast(r.fold({ "${fw.name} salvato" }, { "Non salvato: ${it.message}" })) }
-                }
-            }
-            REQ_BACKUP, REQ_RESTORE -> {
-                val restore = requestCode == REQ_RESTORE
-                val text = TextView(this).apply { setPadding(dp(24), dp(16), dp(24), 0) }
-                val dlg = AlertDialog.Builder(this)
-                    .setTitle(if (restore) "Ripristino…" else "Backup…")
-                    .setView(text)
-                    .setCancelable(false)
-                    .show()
-                val progress = { s: String -> main.post { text.text = s }; Unit }
-                net.execute {
-                    val r = runCatching {
-                        if (restore) Backup.read(contentResolver, store, uri, progress)
-                        else Backup.write(contentResolver, store, uri, progress)
-                    }
-                    main.post {
-                        dlg.dismiss()
-                        val msg = r.fold({ b ->
-                            buildString {
-                                if (restore) {
-                                    if (b.folder.isNotEmpty()) append("Da \"${b.folder}\".\n")
-                                    append("Firmware rimessi: ${b.firmwares}\nSuoni rimessi: ${b.saves}\nSnapshot aggiunti: ${b.snapshots}")
-                                } else {
-                                    append("Cartella \"${b.folder}\".\nFirmware: ${b.firmwares}\nSuoni: ${b.saves}\nSnapshot: ${b.snapshots}")
-                                }
-                                if (b.notes.isNotEmpty()) append("\n\n").append(b.notes.joinToString("\n"))
-                            }
-                        }, { "Non riuscito: ${it.message}" })
-                        AlertDialog.Builder(this)
-                            .setTitle(if (restore) "Ripristino" else "Backup")
-                            .setMessage(msg)
-                            .setPositiveButton("OK", null)
-                            .show()
-                        if (restore) select(2)
-                    }
-                }
-            }
+        if (requestCode == BackupUi.REQ_LINK && resultCode == RESULT_OK && uri != null) {
+            BackupUi.linked(this, backup, uri, { f -> net.execute(f) }) { rebuild() }
         }
     }
 
@@ -426,11 +360,6 @@ class LibraryActivity : Activity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
-    private companion object {
-        const val REQ_SAVE_ONE = 11
-        const val REQ_BACKUP = 12
-        const val REQ_RESTORE = 13
-    }
 
     // ---------------------------------------------------------------- the list
 
@@ -473,7 +402,17 @@ class LibraryActivity : Activity() {
             val sub = col.getChildAt(1) as TextView
             val about = col.getChildAt(2) as TextView
             val badge = v.getChildAt(2) as TextView
+            val star = v.getChildAt(3) as TextView
             val r = rows[position]
+            // ★ on what is on the phone and not in the app: tap to keep it, or not
+            val sfw = r.fw?.takeIf { !store.inApp(it) }
+            star.visibility = if (sfw != null) View.VISIBLE else View.INVISIBLE
+            if (sfw != null) {
+                val on = store.isFav(sfw)
+                star.text = if (on) "★" else "☆"
+                star.setTextColor(if (on) amber else dim)
+                star.setOnClickListener { toggleFav(sfw) }
+            } else star.setOnClickListener(null)
             val e = r.entry
             if (e != null) {
                 title.text = e.name + if (e.version.isNotEmpty()) "  ${e.version}" else ""
@@ -482,8 +421,9 @@ class LibraryActivity : Activity() {
                 about.visibility = View.VISIBLE
                 badge.text = listOfNotNull(
                     when {
-                        r.fw?.asset != null -> "✓ incluso"
-                        r.fw != null -> "✓ sul telefono"
+                        r.fw != null && store.inApp(r.fw) -> "✓ incluso"
+                        r.fw != null && store.isFav(r.fw) -> "★ preferito"
+                        r.fw != null -> "✓ in uso (provvisorio)"
                         !e.downloadable -> "solo dal sito"
                         else -> null
                     },
@@ -545,6 +485,12 @@ class LibraryActivity : Activity() {
                 setTextColor(amber)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             })
+            row.addView(TextView(this@LibraryActivity).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+                gravity = Gravity.CENTER
+                isFocusable = false
+                setPadding(dp(10), dp(4), dp(6), dp(4))
+            }, LinearLayout.LayoutParams(dp(52), dp(52)))
             return row
         }
     }

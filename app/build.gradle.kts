@@ -91,68 +91,7 @@ val fetchStock by tasks.registering {
     }
 }
 
-// ---------------------------------------------------------------- the bundled community firmwares
-
-// app/bundled.json: the firmwares the APK carries, each downloaded from its maker's own release or
-// site and checked against the SHA-256 the FM-1 Firmware Hub lists for it.
-val bundledList = file("bundled.json")
-val bundledDir = file("src/main/assets/bundled")
-
-val fetchBundled by tasks.registering {
-    description = "Downloads the bundled community firmwares and checks their hashes"
-    inputs.file(bundledList)
-    outputs.dir(bundledDir)
-    doLast {
-        fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
-        @Suppress("UNCHECKED_CAST")
-        val list = (groovy.json.JsonSlurper().parse(bundledList) as Map<String, Any>)["firmwares"] as List<Map<String, Any>>
-        bundledDir.mkdirs()
-        // A firmware that cannot be had as listed (moved or replaced by its author: they update
-        // often) is left out of this APK with a warning, not a failed build: the app offers it
-        // from the library all the same. Only those kept go into the APK's bundled.json.
-        val kept = mutableListOf<Map<String, Any>>()
-        for (fw in list) {
-            val out = File(bundledDir, "${fw["id"]}.fwsc")
-            val want = fw["sha256"] as String
-            if (out.exists() && sha(out.readBytes()) == want) {
-                kept += fw
-                continue
-            }
-            out.delete()
-            var bytes: ByteArray? = null
-            var why = ""
-            for (attempt in 1..4) {
-                try {
-                    val c = URI(fw["url"] as String).toURL().openConnection()
-                    c.connectTimeout = 20000
-                    c.readTimeout = 60000
-                    c.setRequestProperty("User-Agent", "FM1-RM build")
-                    bytes = c.getInputStream().use { it.readBytes() }
-                    break
-                } catch (e: java.io.FileNotFoundException) {
-                    why = "not found"
-                    break
-                } catch (e: Exception) {
-                    why = e.toString()
-                    if (attempt < 4) Thread.sleep(2000L * attempt)
-                }
-            }
-            val b = bytes
-            when {
-                b == null -> logger.warn("w: bundled firmware ${fw["id"]} left out: ${fw["url"]}: $why")
-                sha(b) != want -> logger.warn("w: bundled firmware ${fw["id"]} left out: unexpected SHA-256 from ${fw["url"]}")
-                else -> {
-                    out.writeBytes(b)
-                    kept += fw
-                }
-            }
-        }
-        check(kept.any { it["id"] != null }) { "no bundled firmware could be downloaded" }
-        File(bundledDir, "bundled.json").writeText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(mapOf("firmwares" to kept))))
-    }
-}
-
-tasks.named("preBuild") { dependsOn(buildRust, fetchStock, fetchBundled) }
+tasks.named("preBuild") { dependsOn(buildRust, fetchStock) }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")

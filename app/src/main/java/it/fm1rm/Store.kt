@@ -85,26 +85,49 @@ class Store(private val context: Context) {
     }
 
     /**
-     * The firmwares the APK carries (assets/bundled/bundled.json): known to the store from the
-     * first start, read from the APK when played (no copy).
+     * The APK carries M-VAVE's V15 only. Earlier builds carried more (assets/bundled): what the
+     * phone still knows of those goes (their sounds and snapshots stay, for when they come back
+     * from the library or the backup folder).
      */
-    fun registerBundled() {
-        val list = runCatching {
-            JSONObject(context.assets.open("bundled/bundled.json").bufferedReader().readText()).getJSONArray("firmwares")
-        }.getOrNull() ?: return
-        val edit = prefs.edit()
-        for (i in 0 until list.length()) {
-            val o = list.getJSONObject(i)
-            val key = o.getString("sha256").lowercase().take(16)
-            val id = o.getString("id")
-            val board = if (o.optString("board") == "smk37") 1 else 0
-            val catalog = (if (board == 1) "smk37:" else "fm1:") + id
-            val fw = Firmware(key, o.getString("name"), o.optString("version"), catalog, board, "bundled/$id.fwsc")
-            if (get(key)?.asset == null) writeMeta(fw)
-            edit.putString("cat:${fw.catalog}", key)
+    fun forgetBundled() {
+        val stale = packages.listFiles { f -> f.name.endsWith(".json") }.orEmpty().filter { f ->
+            runCatching { JSONObject(f.readText()).optString("asset").isNotEmpty() }.getOrDefault(false)
         }
-        edit.apply()
+        if (stale.isEmpty()) return
+        val keys = stale.map { it.name.removeSuffix(".json") }.toSet()
+        stale.forEach { it.delete() }
+        val e = prefs.edit()
+        for ((k, v) in prefs.all) if (k.startsWith("cat:") && v in keys) e.remove(k)
+        if (prefs.getString("current_key", null) in keys) e.remove("current_key")
+        for (b in 0..1) if (prefs.getString("last_board_$b", null) in keys) e.remove("last_board_$b")
+        e.apply()
     }
+
+    // ---------------------------------------------------------------- favourites
+
+    private fun favKeys(): Set<String> = prefs.getStringSet("favs", null).orEmpty()
+
+    /** ★: kept on the phone and in the backup folder. */
+    fun isFav(fw: Firmware) = fw.key in favKeys()
+
+    fun setFav(fw: Firmware, on: Boolean) {
+        val s = favKeys().toMutableSet()
+        if (on) s.add(fw.key) else s.remove(fw.key)
+        prefs.edit().putStringSet("favs", s).apply()
+    }
+
+    /**
+     * A firmware not starred stays on the phone only while it is the one in use: the others go
+     * (their sounds and snapshots stay). [keep]: the one about to play.
+     */
+    fun pruneTemporary(keep: String?) {
+        for (fw in all()) if (!inApp(fw) && !isFav(fw) && fw.key != keep) delete(fw)
+    }
+
+    /** The linked backup folder (a tree URI), see Backup. */
+    var backupTree: String?
+        get() = prefs.getString("backup_tree", null)
+        set(v) = prefs.edit().putString("backup_tree", v).apply()
 
     /** The package downloaded for library entry [catalog], if the phone has it. */
     fun forCatalog(catalog: String): Firmware? = prefs.getString("cat:$catalog", null)?.let { get(it) }
@@ -251,8 +274,6 @@ class Store(private val context: Context) {
         return forCatalog(SMK_STOCK_CATALOG)
     }
 
-    /** The first SMK-37 firmware the APK carries (when M-VAVE's own cannot be had). */
-    fun bundledSmk(): Firmware? = all().firstOrNull { it.board == 1 && it.asset != null }
 
     /** InfeKt's factory sounds were tried (installed, or offered and failed) for package [key]. */
     fun infektTried(key: String) = prefs.getBoolean("infekt_tried:$key", false)
@@ -343,6 +364,10 @@ class Store(private val context: Context) {
             require(records.size % (4096 + 4) == 0) { "snapshot rovinato" }
             return SnapshotFile(head, records, pkg, j.optString("version"), j.optString("catalog").ifEmpty { null }, j.optInt("board", 0))
         }
+
+        /** Two builds of one firmware: the same library entry, or (from files) the same name. */
+        fun sameFirmware(a: Firmware, b: Firmware): Boolean =
+            a.board == b.board && if (a.catalog != null || b.catalog != null) a.catalog == b.catalog else a.name.equals(b.name, true)
 
         const val STOCK_NAME = "M-VAVE FM-1 V15"
         const val STOCK_CATALOG = "fm1:mvave-v15"

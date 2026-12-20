@@ -27,13 +27,11 @@ Libreria firmware (menu ☰): per l'FM-1 l'elenco ufficiale di [The Firmware Hub
 per l'SMK-37 i porting di genkigenki dall'elenco di fm1-emu. Schermate, ricerca, badge (beta, non
 testato, problemi noti), download dalle release degli autori con verifica SHA-256, uso offline.
 
-Inclusi nell'APK (`app/bundled.json`, scaricati in build dagli autori e verificati): M-VAVE V15 e i
-10 firmware più installati sul Hub al 17/12/2026 (SLOOP, JIANT FM, Skiff, Felucca, AMB-1, FMini-1,
-OberVave, Mutable Dreams, X0X, CoralFlower) più InfeKt; per l'SMK-37 Erik37 e Snoop37 di
-genkigenki. Il firmware originale SMK-37 Pro 016 di M-VAVE ha una licenza proprietaria e non è
-nell'APK: l'app lo scarica una volta dal server di M-VAVE (verificato con SHA-256). SHRUB di Xfer Records
-(shrub.audio, gratuito ma con tutti i diritti riservati) è in libreria ma non nell'APK: l'app lo scarica
-dal sito dell'autore quando lo scegli. Licenze e sorgenti in `app/src/main/assets/licenses/FIRMWARE.txt`.
+Nell'APK c'è solo il firmware ufficiale M-VAVE V15. Tutti gli altri si scaricano dalla libreria
+(dai siti degli autori, verificati) o si aprono da file, e restano sul telefono solo finché li usi;
+quelli che tieni (★) vivono nella tua cartella di backup (vedi sotto). Il firmware SMK-37 Pro 016 di
+M-VAVE (licenza proprietaria) l'app lo scarica una volta dal server di M-VAVE. SHRUB di Xfer Records
+(gratuito, tutti i diritti riservati) si scarica dal sito dell'autore come gli altri.
 
 Prossime fasi: MIDI USB/Bluetooth,
 banchi DX7 `.syx`, rifiniture SMK-37.
@@ -57,21 +55,25 @@ banchi DX7 `.syx`, rifiniture SMK-37.
 - FM-1, **HOLD** (sotto PLAY/REC, dell'app): i tasti suonati restano premuti finché non suoni un nuovo
   accordo (per arpeggiatori e pad, con ogni firmware); toccalo di nuovo per spegnerlo. InfeKt ha anche il
   suo HOLD dell'arpeggiatore: REC nella pagina HOME.
-- FM-1, **PITCH e MOD** (a sinistra, dell'app): due slider verticali che suonano nel MIDI IN del
-  synth (canale 1, senza costo di CPU). PITCH piega il suono trascinando su/giù da dove tocchi e quando lasci
-  torna al centro con un ritorno morbido (circa 0,2 s, come la molla di una wheel; ripreso al volo
-  riparte da dove si trova) (di quanto piega lo decide il firmware: V15 un'ottava, InfeKt e Felucca 2
-  semitoni); MOD resta dove lo lasci e manda un CC, assegnabile da ☰ → Mod wheel (CC 1 di serie,
-  oppure 2, 7, 11, 74 o un altro numero). Non tutti i firmware rispondono a ogni CC.
-- **Libreria → Sul telefono**: tutti i firmware disponibili senza scaricare nulla, ognuno con la sua
-  provenienza: inclusi nell'app, scaricati dalla libreria, aperti da file o ripristinati. Da un firmware
-  non incluso nell'app, "Salva in cartella" ne mette una copia `.fwsc` dove scegli.
-- **Libreria → Backup**: in una cartella a scelta crea "FM1-RM backup <data>" con i firmware del
-  telefono, i suoni di ogni firmware (anche di quelli inclusi) e tutti gli snapshot. Dopo
-  l'installazione di una nuova build, **Ripristina** sulla stessa cartella (o su quella che la
-  contiene: prende il backup più recente) rimette tutto; suoni diversi già sul telefono vengono
-  prima tenuti come snapshot "Prima del ripristino". Il backup può contenere firmware non liberi:
-  è per uso tuo, non condividerlo.
+- FM-1, **PITCH e MOD** (dell'app): due wheels a rullo affiancate alla tastiera, alte come lei,
+  che suonano nel MIDI IN del synth (canale 1, senza costo di CPU). Il rullo segue il dito. PITCH
+  quando lasci torna al centro con un ritorno morbido (circa 0,2 s, come la molla di una wheel;
+  ripreso al volo riparte da dove si trova); di quanto piega lo decide il firmware (V15 un'ottava,
+  InfeKt e Felucca 2 semitoni). MOD resta dove lo lasci e manda un CC, assegnabile da ☰ → Mod wheel
+  (CC 1 di serie, oppure 2, 7, 11, 74 o un altro numero). Non tutti i firmware rispondono a ogni CC.
+- **Cartella di backup** (☰ → Cartella di backup, o Libreria → Cartella backup): una cartella del
+  telefono scelta da te, collegata una volta. Finché non è collegata, l'app lo segnala all'avvio.
+  Contiene i firmware preferiti ★ (solo la build più recente di ognuno), i loro suoni e quelli di
+  V15 (aggiornati da soli quando chiudi o cambi firmware), tutti gli snapshot e un indice
+  `fm1rm-backup.json`. Dopo l'installazione di una nuova build, collegando la stessa cartella torna
+  tutto (se un firmware ha già suoni diversi sul telefono, prima li tengo come snapshot "Prima del
+  ripristino"). Può contenere firmware non liberi: è per uso tuo, non condividerla.
+- **★ preferiti**: la stella in alto a destra (sul firmware che suona) o su ogni riga della libreria
+  tiene un firmware: va nella cartella di backup. Toccata di nuovo, lo toglie. Un firmware senza ★
+  resta sul telefono solo finché lo usi: quando ne suoni un altro, se ne va (i suoi suoni e snapshot
+  restano, per quando lo riscarichi). Scaricando una build nuova di un preferito, prende il posto di
+  quella vecchia.
+- **Libreria → Sul telefono**: V15, i preferiti ★ e quello in uso, ognuno con la sua provenienza.
 - Riga di stato: velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
   di emulazione, buffer audio, underrun.
 - L'emulazione si ferma quando l'app va in background e riparte (dalla flash salvata) quando torna
