@@ -75,6 +75,10 @@ banchi DX7 `.syx`, rifiniture SMK-37.
   resta sul telefono solo finché lo usi: quando ne suoni un altro, se ne va (i suoi suoni e snapshot
   restano, per quando lo riscarichi). Scaricando una build nuova di un preferito, prende il posto di
   quella vecchia.
+- **Aggiornare un firmware**: quando la libreria ha una build più nuova di quella sul telefono, la
+  riga mostra "↑ aggiornamento"; toccala e scegli **Aggiorna a …**. Prima i suoni della build vecchia
+  diventano uno snapshot "Prima dell'aggiornamento" (nella cartella di backup con il firmware dentro,
+  così si può riaprire anche dopo); un preferito ★ passa alla build nuova.
 - **Libreria → Sul telefono**: V15, i preferiti ★ e quello in uso, ognuno con la sua provenienza.
 - Riga di stato (nascosta di serie, ☰ → Mostra stato): velocità rispetto al tempo reale (deve restare 1.00x), carico CPU del thread
   di emulazione, buffer audio, underrun.

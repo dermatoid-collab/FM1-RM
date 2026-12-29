@@ -369,7 +369,8 @@ class Backup(private val context: Context, private val store: Store) {
 
         fun putSnapshot(s: Store.Snapshot): Boolean {
             if (snaps.any { it.key == s.key && it.created == s.created && it.name == s.name && child(it.file) != null }) return false
-            val name = write(freeName("${s.firmware} - ${s.name}", "fm1save"), s.file.readBytes())
+            // (with its firmware inside: it can come back even once that build has left the phone)
+            val name = write(freeName("${s.firmware} - ${s.name}", "fm1save"), store.exportBytes(s))
             snaps.add(Snap(name, s.key, s.created, s.name))
             dirty = true
             return true

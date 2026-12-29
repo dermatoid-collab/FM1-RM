@@ -197,9 +197,20 @@ class LibraryActivity : Activity() {
 
     // ---------------------------------------------------------------- choosing one
 
+    /** [e] is a newer build than [fw], the one on the phone: it can be downloaded in its place. */
+    private fun newer(e: Catalog.Entry, fw: Store.Firmware): Boolean {
+        val sha = e.sha256 ?: return false
+        return e.downloadable && !store.inApp(fw) && fw.key != sha.lowercase().take(16)
+    }
+
     private fun open(row: Row) {
         val e = row.entry
         val fw = row.fw
+        // on the phone, with a newer build in the library: the library's card, to update it
+        if (e == null && fw != null) {
+            val entry = fw.catalog?.let { c -> entries.flatMap { it.orEmpty() }.firstOrNull { it.key == c } }
+            if (entry != null && newer(entry, fw)) return open(Row(entry, fw))
+        }
         if (e == null && fw != null) {
             AlertDialog.Builder(this)
                 .setTitle(fw.name + if (fw.version.isNotEmpty()) " ${fw.version}" else "")
@@ -220,6 +231,9 @@ class LibraryActivity : Activity() {
             if (e.beta) append("Versione beta.\n")
             if (e.license.isNotEmpty()) append("Licenza: ").append(e.license).append('\n')
             when {
+                fw != null && newer(e, fw) -> append("\nSul telefono hai la ${fw.version.ifEmpty { "build precedente" }}: c'è la ${e.version}. " +
+                    "Aggiornando, i suoni della ${fw.version} restano in uno snapshot \"Prima dell'aggiornamento\"" +
+                    (if (store.backupTree != null) " (anche nella cartella di backup, con il firmware dentro)" else "") + ".")
                 fw != null && store.inApp(fw) -> append("\nIncluso nell'app.")
                 fw != null && store.isFav(fw) -> append("\n★ Tra i preferiti: sul telefono e nella cartella di backup.")
                 fw != null -> append("\nSul telefono finché lo usi: ★ per tenerlo.")
@@ -234,6 +248,10 @@ class LibraryActivity : Activity() {
             .setNegativeButton("Chiudi", null)
         val site = e.repo.ifEmpty { e.installer.orEmpty() }
         when {
+            fw != null && newer(e, fw) -> {
+                d.setPositiveButton("Aggiorna a ${e.version}") { _, _ -> download(e, fw) }
+                d.setNeutralButton("Suona la ${fw.version.ifEmpty { "tua" }}") { _, _ -> play(fw) }
+            }
             fw != null -> {
                 d.setPositiveButton("Suona") { _, _ -> play(fw) }
                 if (!store.inApp(fw)) d.setNeutralButton(starLabel(fw)) { _, _ -> toggleFav(fw) }
@@ -256,7 +274,8 @@ class LibraryActivity : Activity() {
         finish()
     }
 
-    private fun download(e: Catalog.Entry) {
+    /** Download [e] and play it; [old]: the build it updates, whose sounds are kept as a snapshot first. */
+    private fun download(e: Catalog.Entry, old: Store.Firmware? = null) {
         if (!e.downloadable) return
         val cancelled = AtomicBoolean(false)
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
@@ -285,6 +304,11 @@ class LibraryActivity : Activity() {
                         text.text = "${n / 1024} KB" + if (total > 0) " di ${total / 1024} KB" else ""
                     }
                 }, { cancelled.get() })
+                // the old build's sounds, kept before it gives way (on the phone and in the folder)
+                if (old != null) store.save(old)?.let { rec ->
+                    store.addSnapshot(old, "Prima dell'aggiornamento a ${e.version}", rec)
+                    runCatching { backup.sync() }
+                }
                 val fw = store.add(bytes, e.name, e.version, e.key, e.board)
                 // a new build of a favourite: it takes the old one's place (the newest only)
                 val upgraded = store.all().any { it.key != fw.key && store.isFav(it) && Store.sameFirmware(it, fw) } &&
@@ -421,6 +445,7 @@ class LibraryActivity : Activity() {
                 about.visibility = View.VISIBLE
                 badge.text = listOfNotNull(
                     when {
+                        r.fw != null && newer(e, r.fw) -> "↑ aggiornamento (hai la ${r.fw.version})"
                         r.fw != null && store.inApp(r.fw) -> "✓ incluso"
                         r.fw != null && store.isFav(r.fw) -> "★ preferito"
                         r.fw != null -> "✓ in uso (provvisorio)"
@@ -440,8 +465,11 @@ class LibraryActivity : Activity() {
                 title.text = fw.name + if (fw.version.isNotEmpty()) "  ${fw.version}" else ""
                 sub.text = (if (fw.board == 1) "SMK-37" else "FM-1") + " · " + origin(fw)
                 about.visibility = View.GONE
-                badge.text = if (store.current?.key == fw.key) "▶ in uso" else ""
                 val entry = fw.catalog?.let { c -> entries.flatMap { it.orEmpty() }.firstOrNull { it.key == c } }
+                badge.text = listOfNotNull(
+                    if (store.current?.key == fw.key) "▶ in uso" else null,
+                    entry?.takeIf { newer(it, fw) }?.let { "↑ c'è la ${it.version}" },
+                ).joinToString("\n")
                 if (entry != null) loadShot(entry, img) else {
                     img.tag = null
                     img.setImageDrawable(null)
