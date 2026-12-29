@@ -457,6 +457,15 @@ pub fn install(pkg: &[u8], saved: Option<&[u8]>, o: &BootOptions, jobs: &[Job]) 
         return Err("il firmware non risponde via USB (non è InfeKt?)".into());
     }
     let mut report = Vec::new();
+    // up as a device is not yet listening: a first boot (no save) takes InfeKt 1.3x some 10 s
+    // of setting its flash up before it answers, 1.2x under 2 s. Asked again each second, up to 30 s.
+    let mut hello = None;
+    for _ in 0..30 {
+        hello = l.ask(&bu(0x01, &[]), &|r| reply(r, BU, 0x41).is_some(), 1000);
+        if hello.is_some() || l.m.halted().is_some() {
+            break;
+        }
+    }
 
     // ---- the banks
     let bank_jobs: Vec<_> = jobs.iter().filter_map(|j| match j {
@@ -464,8 +473,7 @@ pub fn install(pkg: &[u8], saved: Option<&[u8]>, o: &BootOptions, jobs: &[Job]) 
         _ => None,
     }).collect();
     if !bank_jobs.is_empty() {
-        let h = l.ask(&bu(0x01, &[]), &|r| reply(r, BU, 0x41).is_some(), 2000)
-            .ok_or("InfeKt non risponde (serve InfeKt 1.05 o più recente)")?;
+        let h = hello.clone().ok_or("InfeKt non risponde (serve InfeKt 1.05 o più recente)")?;
         let ver = reply(&h, BU, 0x41).and_then(|a| a.first().copied()).unwrap_or(0);
         let nbanks = if ver >= 3 { 6 } else { 3 };
         // where each single goes: bank -> slot -> single
