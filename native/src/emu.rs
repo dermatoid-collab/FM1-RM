@@ -88,6 +88,68 @@ pub fn parse_records(bytes: &[u8]) -> Result<Vec<(u32, &[u8])>, String> {
     Ok(bytes.chunks_exact(RECORD).map(|r| (u32::from_le_bytes(r[..4].try_into().unwrap()), &r[4..])).collect())
 }
 
+/// The package's extra regions (UFW entries of type 102, as fm1-base's and ReBorn-1's packages
+/// carry: data its update loader writes outside the app area, ReBorn-1's drum samples), as
+/// (flash address, whole sectors). The emulator boots the app without the loader, so these are
+/// laid into the flash here, as an install would (felucca-bsp / ReBorn-1 loader/ldr_core.c
+/// `ldr_region`: whole sectors in 0xE5000..0xFC000). The container's masking is fm1-soc's fwsc.rs.
+pub fn extra_regions(file: &[u8]) -> Vec<(u32, Vec<u8>)> {
+    const XRES: u16 = 102;
+    const LO: usize = 0xE5000;
+    const HI: usize = 0xFC000;
+    fn unmask(buf: &mut [u8], mut key: u16) {
+        for b in buf {
+            *b ^= key as u8;
+            key = (key << 1) ^ if key & 0x8000 != 0 { 0x1021 } else { 0 };
+        }
+    }
+    fn crc16(buf: &[u8]) -> u16 {
+        let mut crc = 0u16;
+        for &b in buf {
+            crc ^= (b as u16) << 8;
+            for _ in 0..8 {
+                crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+            }
+        }
+        crc
+    }
+    let u16le = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
+    let u32le = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+    let blocks = fm1_soc::fwsc::container(file).0;
+    if blocks < 20 || file.len() < blocks * 0x30 {
+        return Vec::new();
+    }
+    let mut stream = Vec::with_capacity(file.len());
+    for i in 0..blocks {
+        stream.extend_from_slice(&file[i * 0x30..i * 0x30 + 0x2f]);
+    }
+    unmask(&mut stream[..0x40], 0xffff);
+    if crc16(&stream[2..0x40]) != u16le(&stream, 0) {
+        return Vec::new();
+    }
+    let n = u16le(&stream, 8) as usize;
+    let mut entries = Vec::new();
+    for k in 0..n {
+        let at = 0x40 + k * 0x50;
+        if at + 0x50 > stream.len() {
+            break;
+        }
+        let mut e = stream[at..at + 0x50].to_vec();
+        unmask(&mut e, 0xffff);
+        entries.push(e);
+    }
+    stream.extend_from_slice(&file[blocks * 0x30..]);
+    let mut out = Vec::new();
+    for e in entries.iter().filter(|e| u16le(e, 0) == XRES) {
+        let (off, len, at) = (u32le(e, 8), u32le(e, 12), u32le(e, 0x14));
+        let ok = off != 0 && len != 0 && (len | at) & 0xfff == 0 && (LO..HI).contains(&at) && len <= HI - at;
+        if let (true, Some(d)) = (ok, stream.get(off..off + len)) {
+            out.push((at as u32, d.to_vec()));
+        }
+    }
+    out
+}
+
 /// A machine for a firmware package (.fwsc) with its saved flash sectors over it.
 pub fn new_machine(pkg: &[u8], saved: Option<&[u8]>, o: &BootOptions) -> Result<machine::Machine, String> {
     let opts = machine::Options {
@@ -99,6 +161,12 @@ pub fn new_machine(pkg: &[u8], saved: Option<&[u8]>, o: &BootOptions) -> Result<
         ..Default::default()
     };
     let mut m = machine::Machine::from_package(pkg, None, &opts)?;
+    // what the package's own loader would have written outside the app (before the save, which
+    // may hold the firmware's own changes there)
+    for (at, data) in extra_regions(pkg) {
+        let sectors: Vec<(u32, &[u8])> = data.chunks_exact(4096).enumerate().map(|(i, c)| (at + (i * 4096) as u32, c)).collect();
+        let _ = m.restore_sectors(&sectors);
+    }
     if let Some(bytes) = saved.filter(|b| !b.is_empty()) {
         // a save that does not fit this firmware is left out, not fatal
         if let Ok(sectors) = parse_records(bytes) {
